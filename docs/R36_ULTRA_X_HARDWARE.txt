@@ -1,0 +1,56 @@
+================================================================================
+                     R36 ULTRA X (G46 / GRC802-MB V1.1)
+              VERIFIED HARDWARE & SOFTWARE SPECIFICATION MANIFEST
+================================================================================
+
+DEVICE IDENTITY
+- Commercial Name:        R36 Ultra X (Manual ref: G46; dArkOS target: r36ultrax)
+- PCB Board Revision:     GRC802-MB V1.1-20260305
+- Active CFW Stack:       dArkOS + ArkOS4Clone Kernel 4.4.189 (arkos4clone_fix)
+- Boot Configuration:     E:\boot.ini + E:\rk3326-r36ultrax-linux.dtb + E:\autorun.sh
+- Migration Date:         December 2026 (256 GB Single-TF Card Layout)
+
+VERIFIED SILICON & MEMORY (PCB + DTB + DATASHEET VERIFIED)
+- SoC:                    Rockchip RK3326 (NACKG4100Z 2603, 28nm HKMG)
+- CPU:                    Quad-Core 64-bit ARM Cortex-A35
+  * Rated / DTB Max OPP:  Up to 1.5 GHz (1512 MHz / 1608 MHz OPPs @ 1.35V in DTB)
+  * Configured Safe Lock: 1296 MHz continuous performance lock (boot_cpufreq/max_cpufreq=1296)
+- GPU:                    ARM Mali-G31 MP2 (Bifrost, OpenGL ES 3.2, 520 MHz locked)
+- System RAM:             Genuine 1 GB LPDDR3 (SK hynix H9CCNNN8GTAL, 8Gb x32 178-FBGA)
+  * Memory Bus Clock:     666 MHz DMC (max_ddrfreq=666)
+- Virtual Memory (zRAM):  768 MB dynamic zRAM (lz4/lzo, vm.page-cluster=0, swappiness=85)
+  * Disk Swapfile:        Disabled & removed (zero slow SD card wear/stuttering)
+
+DISPLAY SUBSYSTEM (MANUAL + ONLINE + DTB TIMINGS VERIFIED)
+- Panel Size & Type:      4.5-inch IPS LCD with OCA full lamination
+- Native Resolution:      1024 x 768 pixels (4:3 aspect ratio, ~284 PPI)
+- Interface & Clock:      30-pin MIPI-DSI (MIPI-LCD-30), 62.0 MHz pixel clock (timing0)
+- Framebuffer Rotation:   Native landscape / zero rotation (fbcon=rotate:0)
+
+WIRELESS, AUDIO & HARDWARE PERIPHERALS (PCB + DTB VERIFIED)
+- Built-in Wi-Fi:         Rockchip rk915 2.4 GHz WLAN + PCB meander antenna
+  * Driver / Firmware:    rk915.ko (4.4.189, deterministic CPU-serial MAC 02:00:*)
+                          rk915_fw.bin + rk915_patch.bin (/lib/firmware & /usr/lib/firmware)
+- PMIC & Audio Codec:     Rockchip RK817 (32.768 kHz crystal)
+- Speakers & Audio Jack:  Dual stereo JST speakers + 3.5mm TRRS headset auto-detect
+  * Speaker Protection:   Mute-before-switch ('Playback' 0 -> 'SPK' -> restore <=78%),
+                          RetroArch 0.0 dB unity gain (GitHub Issue #398 protection)
+- Haptic Motor:           1030 coin vibration motor (PWM driven via odroidgo3-joypad)
+- RGB Joystick Rings:     Direct GPIO RGB rings on gpio2@ff260000 (active-high):
+  * Pins:                 Blue = GPIO 64 (pin 0), Green = GPIO 65 (pin 1), Red = GPIO 66 (pin 2)
+  * Quick Cycle Hotkey:   FN + L3 (cycles Cyan -> Blue -> Green -> Red -> Yellow -> Magenta -> White -> Off)
+  * Menu Selector:        Options / Tools -> RGB Joystick Lights.sh
+- Controls & Volume:      74HC4052 ADC mux dual 3D analog sticks, 17 GPIO buttons (FN=708/btn 16),
+                          3-way rotary volume thumbwheel (KEY_VOLUMEUP=115 / KEY_VOLUMEDOWN=114)
+- Power & Ports:          3500 mAh Li-ion battery (manual rated, RK817 PMIC batteryplus.conf mode=pmic),
+                          USB-C DC Charging (4057AN charger, 5V/2A max), USB-C OTG, single TF slot (up to 256 GB)
+
+KEY HOTKEYS & CONTROLS
+- Toggle RGB Ring Color:  FN + L3 (saved persistently across reboots)
+- Brightness Up / Down:   FN + D-Pad Up / D-Pad Down
+- Volume Control:         Side VOL thumbwheel (or FN + D-Pad Right / Left)
+- RetroArch Menu:         FN + Y (button index 3)
+- Save / Load State:      FN + R1 (Save) / FN + L1 (Load) / FN + D-Pad Left/Right (Slot -/+)
+- Fast Forward / Rewind:  FN + R2 (Fast Forward) / FN + L2 (Rewind toggle if enabled)
+- Screenshot / Reset:     FN + X (Screenshot, index 2) / FN + A (Reset, index 1)
+- Pause / Exit Game:      FN + B (Pause, index 0) / FN + Start (Exit, index 13)
