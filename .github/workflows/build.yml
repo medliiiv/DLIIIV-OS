@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout DLIIIV OS
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Zig 0.13.0
         uses: mlugg/setup-zig@v2.2.1
@@ -42,7 +42,7 @@ jobs:
           tar -czf dliiiv-os-aarch64.tar.gz -C dist .
 
       - name: Upload Build Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dliiiv-os-aarch64
           path: dliiiv-os-aarch64.tar.gz
