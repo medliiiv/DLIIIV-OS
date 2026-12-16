@@ -1,0 +1,48 @@
+name: Build DLIIIV OS (AArch64)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-aarch64:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout DLIIIV OS
+        uses: actions/checkout@v4
+
+      - name: Setup Zig 0.13.0
+        uses: goto-easy/setup-zig@v2
+        with:
+          version: 0.13.0
+
+      - name: Fetch stb headers and UI fonts
+        run: python3 scripts/fetch_deps.py
+
+      - name: Cross-compile AArch64 binaries (strict -Werror)
+        run: make all CC="zig cc -target aarch64-linux-gnu.2.31"
+
+      - name: Verify ELF64 AArch64 targets
+        run: |
+          file build/dliiiv-os build/dliiiv-rgb
+          readelf -d build/dliiiv-os build/dliiiv-rgb
+
+      - name: Run host unit tests
+        run: make test
+
+      - name: Package DLIIIV OS Release Bundle
+        run: |
+          mkdir -p dist/dliiiv/assets/fonts
+          cp build/dliiiv-os build/dliiiv-rgb dist/dliiiv/
+          cp assets/fonts/*.ttf dist/dliiiv/assets/fonts/
+          cp README.md LICENSE docs/R36_ULTRA_X_HARDWARE.txt dist/
+          tar -czf dliiiv-os-aarch64.tar.gz -C dist .
+
+      - name: Upload Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dliiiv-os-aarch64
+          path: dliiiv-os-aarch64.tar.gz
