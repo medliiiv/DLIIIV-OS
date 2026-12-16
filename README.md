@@ -6,15 +6,16 @@
 
 ## Features
 
-- **Pure C / SDL2 KMSDRM (`1024×768` @ 60 FPS):** Loads the system's hardware-accelerated `libSDL2-2.0.so.0` dynamically (`dlopen`) and renders crisp `Inter` & `JetBrains Mono` typography via `stb_truetype`, radial ambient halos, and frosted glass cards with zero EmulationStation / Python UI lag.
-- **Complete EmulationStation Replacement + Safe Fallback:** Hooks `emulationstation.service` cleanly via a systemd drop-in override (`launch_dliiiv.sh`), suspends DRM master cleanly before launching emulators/ports, and preserves an instant toggle to Legacy EmulationStation in the **System Hub**.
+- **Pure C / SDL2 KMSDRM (`1024×768` @ 60 FPS):** Loads the system's hardware-accelerated `libSDL2-2.0.so.0` dynamically (`dlopen`) and renders crisp **`VCR OSD Mono`** typography (with `JetBrains Mono` symbol fallback) via `stb_truetype`, radial ambient halos, and frosted glass cards with zero EmulationStation / Python UI lag.
+- **Complete EmulationStation Replacement + Safe Fallback:** Hooks `emulationstation.service` cleanly via an instant early-boot systemd drop-in (`launch_dliiiv.sh`), suspends DRM master cleanly before launching emulators/ports, and preserves an instant toggle to Legacy EmulationStation in the **System Console**.
 - **Native WS2812B Dual-Ring RGB Studio (`dliiiv-rgb`):**
   - Drives all `8` addressable LEDs (`4` Left + `4` Right) directly over `/dev/spidev1.0` (`8 MHz`, `GRB`, `0xFC`/`0xC0`) with `gpio2@ff260000` sysfs fallback.
-  - **24 presets** (`18` solid colors + `6` dual-ring combos), **7 animation modes** (`Static`, `Breath`, `Dual Pulse`, `Orbital Chase`, `Rainbow`, `Synth Audio Reactive`, `Off`), independent `0–255` Left/Right mixers, and `5–100%` brightness control.
+  - **36 presets** (`18` solid colors + `18` dual-ring combos across 2 pages), **7 animation modes** (`Static`, `Breath`, `Dual Pulse`, `Orbital Chase`, `Rainbow`, `Synth Audio Reactive`, `Off`), independent `0–255` Left/Right mixers, and `5–100%` brightness control.
   - Global **`FN + L3`** preset cycle, **`FN + R3`** power toggle, and `systemd-sleep` / `systemd-shutdown` off/restore hooks.
+- **Interactive Wi-Fi Scanner, Virtual Keyboard & 18-Setting System Console:** Built-in `nmcli` Wi-Fi network scanner & GamePad On-Screen Virtual Keyboard, SSH daemon toggle, NTP time sync, display backlight & ambient obsidian glow levels, clock `12h/24h` & startup screen picker, RK817 mute-safe `SPK/HP` routing, CPU governor / Mali 520MHz GPU lock, RetroArch 2D Sharp-Bilinear shader toggle, library rescan, and power controls.
 - **Music & Synced `.lrc` Lyrics Stage:** Streams `.mp3`, `.flac`, `.ogg`, `.wav`, `.m4a`, `.opus` via `ffmpeg` PCM pipes into SDL audio with embedded album art extraction, **28-band spectrum bars**, Background Music mode, and smooth-scrolling `[mm:ss.xx]` `.lrc` lyrics.
 - **Movie Theater:** Scans `/roms/movies/`, `/roms/videos/`, and `/roms/mplayer/`, auto-generates thumbnails, detects `.srt`/`.ass`/`.vtt` subtitles, and plays fullscreen `1024×768` gamepad-mapped video via `ffplay` + `gptokeyb`.
-- **R36 Ultra X (`1024×768`, `1 GB RAM`, `4.4.189` / `Mali-G31 r13p0`) Tuning & Port Fixes:** Fixes OpenAL `dmix` `mmap = false`, PortMaster `R36UltraX` identity, GTA III / Vice City / San Andreas `1024×768` KMSDRM launch & gamepad configs, Half-Life AArch64 libs, and RK817 speaker-safe `Playback Path` switching.
+- **R36 Ultra X (`1024×768`, `1 GB RAM`, `4.4.189` / `Mali-G31 r13p0`) Tuning & Port Fixes:** Fixes OpenAL `dmix` `mmap = false`, PortMaster `R36UltraX` identity, Zelda ports (`zeldaolb`, `zelda3t`, `zelda_roth`, `zeldansq`, `Ship of Harkinian` `libzip.so.4` + 1GB RAM profile, `zeldadoi`), `libSDL2_gfx/image/mixer`/`libjpeg.so.8`/`libmpg123`/`libevdev`/`libbsd` AArch64 libs, `1024×768` GTA ports, and early parallel KMSDRM fast-boot.
 
 ---
 
