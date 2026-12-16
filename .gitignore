@@ -1,0 +1,9 @@
+build/
+toolchain/
+assets/fonts/*.zip
+*.zip
+*.tar.gz
+*.exe
+*.o
+.DS_Store
+Thumbs.db
