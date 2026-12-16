@@ -36,6 +36,7 @@ int main(void) {
     rgb_compute_8leds(&cfg, 1.0, 0.5f, leds);
     for (int i = 0; i < 8; i++) CHECK(leds[i][0] == 0 && leds[i][1] == 0 && leds[i][2] == 0);
 
+    CHECK(G_RGB_PRESETS_COUNT == 36);
     CHECK(G_SYS_DEFS_COUNT == 140);
     bool found_ports = false, found_psp = false;
     for (int i = 0; i < G_SYS_DEFS_COUNT; i++) {

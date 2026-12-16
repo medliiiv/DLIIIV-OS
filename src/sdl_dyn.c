@@ -145,8 +145,9 @@ static SDL_Texture *g_tex_glow = NULL;
 static SDL_Texture *g_tex_corner = NULL;
 static SDL_Texture *g_tex_corner_ring = NULL;
 static SDL_Texture *g_tex_disk = NULL;
+static int          g_glow_level = 1; /* 0=Subtle, 1=Vivid, 2=Max */
 
-/* ---------- Font Baking (ASCII + UI Unicode Symbols) ---------- */
+/* ---------- Font Baking (VCR OSD Mono + JetBrains Mono Symbol Fallback) ---------- */
 static const uint32_t G_EXTRA_CP[] = {
     0x00B0, /* ° */
     0x2022, /* • */
@@ -162,6 +163,7 @@ static const uint32_t G_EXTRA_CP[] = {
     0x26A1, /* ⚡ */
     0x2192, /* → */
     0x2190, /* ← */
+    0x25A0, /* ■ */
 };
 #define EXTRA_CP_COUNT (int)(sizeof(G_EXTRA_CP) / sizeof(G_EXTRA_CP[0]))
 #define TOTAL_GLYPHS   (95 + EXTRA_CP_COUNT)
@@ -216,64 +218,106 @@ static uint32_t utf8_next(const char **p) {
     return '?';
 }
 
-static bool bake_one_font(FontFace *ff, const char *ttf_path, float px) {
+static uint8_t *load_file_bytes(const char *path, size_t *out_sz) {
+    *out_sz = 0;
+    if (!path || !path[0]) return NULL;
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long fsz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (fsz <= 0 || fsz > 16 * 1024 * 1024) { fclose(f); return NULL; }
+    uint8_t *buf = (uint8_t *)malloc((size_t)fsz);
+    if (!buf) { fclose(f); return NULL; }
+    if (fread(buf, 1, (size_t)fsz, f) != (size_t)fsz) { free(buf); fclose(f); return NULL; }
+    fclose(f);
+    *out_sz = (size_t)fsz;
+    return buf;
+}
+
+static bool bake_one_font(FontFace *ff, const char *pri_path, const char *fb_path, float px) {
     memset(ff, 0, sizeof(*ff));
     ff->size_px = px;
     ff->atlas_w = 512;
     ff->atlas_h = 512;
 
-    FILE *f = fopen(ttf_path, "rb");
-    if (!f) return false;
-    fseek(f, 0, SEEK_END);
-    long fsz = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (fsz <= 0 || fsz > 16 * 1024 * 1024) { fclose(f); return false; }
-    uint8_t *ttf = (uint8_t *)malloc((size_t)fsz);
-    if (!ttf) { fclose(f); return false; }
-    if (fread(ttf, 1, (size_t)fsz, f) != (size_t)fsz) { free(ttf); fclose(f); return false; }
-    fclose(f);
+    size_t sz_pri = 0, sz_fb = 0;
+    uint8_t *ttf_pri = load_file_bytes(pri_path, &sz_pri);
+    uint8_t *ttf_fb  = load_file_bytes(fb_path, &sz_fb);
+    if (!ttf_pri) {
+        ttf_pri = ttf_fb;
+        sz_pri = sz_fb;
+        ttf_fb = NULL;
+    }
+    if (!ttf_pri) return false;
 
-    stbtt_fontinfo info;
-    if (!stbtt_InitFont(&info, ttf, 0)) { free(ttf); return false; }
-    float scale = stbtt_ScaleForPixelHeight(&info, px);
+    stbtt_fontinfo info_pri, info_fb;
+    if (!stbtt_InitFont(&info_pri, ttf_pri, 0)) {
+        free(ttf_pri); free(ttf_fb);
+        return false;
+    }
+    bool has_fb = (ttf_fb && stbtt_InitFont(&info_fb, ttf_fb, 0));
+
+    float scale = stbtt_ScaleForPixelHeight(&info_pri, px);
     int asc = 0, desc = 0, gap = 0;
-    stbtt_GetFontVMetrics(&info, &asc, &desc, &gap);
+    stbtt_GetFontVMetrics(&info_pri, &asc, &desc, &gap);
     ff->ascent = asc * scale;
     ff->descent = desc * scale;
     ff->line_gap = gap * scale;
 
     uint8_t *alpha = (uint8_t *)calloc((size_t)(ff->atlas_w * ff->atlas_h), 1);
     uint8_t *rgba  = (uint8_t *)malloc((size_t)(ff->atlas_w * ff->atlas_h * 4));
-    if (!alpha || !rgba) { free(alpha); free(rgba); free(ttf); return false; }
+    if (!alpha || !rgba) {
+        free(alpha); free(rgba); free(ttf_pri); free(ttf_fb);
+        return false;
+    }
+
+    int pri_cps[TOTAL_GLYPHS], fb_cps[TOTAL_GLYPHS];
+    int pri_slot[TOTAL_GLYPHS], fb_slot[TOTAL_GLYPHS];
+    int n_pri = 0, n_fb = 0;
+
+    for (int i = 0; i < TOTAL_GLYPHS; i++) {
+        uint32_t cp = (i < 95) ? (uint32_t)(32 + i) : G_EXTRA_CP[i - 95];
+        if (stbtt_FindGlyphIndex(&info_pri, (int)cp) != 0 || !has_fb) {
+            pri_slot[n_pri] = i;
+            pri_cps[n_pri++] = (int)cp;
+        } else {
+            fb_slot[n_fb] = i;
+            fb_cps[n_fb++] = (int)cp;
+        }
+    }
 
     stbtt_pack_context pc;
     stbtt_packedchar pchars[TOTAL_GLYPHS];
-    stbtt_pack_range ranges[1 + EXTRA_CP_COUNT];
-    stbtt_packedchar p_ascii[95];
-    stbtt_packedchar p_extra[EXTRA_CP_COUNT];
-
-    ranges[0].font_size = px;
-    ranges[0].first_unicode_codepoint_in_range = 32;
-    ranges[0].array_of_unicode_codepoints = NULL;
-    ranges[0].num_chars = 95;
-    ranges[0].chardata_for_range = p_ascii;
-
-    for (int i = 0; i < EXTRA_CP_COUNT; i++) {
-        ranges[1 + i].font_size = px;
-        ranges[1 + i].first_unicode_codepoint_in_range = (int)G_EXTRA_CP[i];
-        ranges[1 + i].array_of_unicode_codepoints = NULL;
-        ranges[1 + i].num_chars = 1;
-        ranges[1 + i].chardata_for_range = &p_extra[i];
-    }
+    stbtt_packedchar p_pri[TOTAL_GLYPHS], p_fb[TOTAL_GLYPHS];
+    memset(pchars, 0, sizeof(pchars));
 
     stbtt_PackBegin(&pc, alpha, ff->atlas_w, ff->atlas_h, 0, 2, NULL);
     stbtt_PackSetOversampling(&pc, 2, 2);
-    stbtt_PackFontRanges(&pc, ttf, 0, ranges, 1 + EXTRA_CP_COUNT);
+    if (n_pri > 0) {
+        stbtt_pack_range pr;
+        memset(&pr, 0, sizeof(pr));
+        pr.font_size = px;
+        pr.array_of_unicode_codepoints = pri_cps;
+        pr.num_chars = n_pri;
+        pr.chardata_for_range = p_pri;
+        stbtt_PackFontRanges(&pc, ttf_pri, 0, &pr, 1);
+    }
+    if (n_fb > 0 && has_fb) {
+        stbtt_pack_range fr;
+        memset(&fr, 0, sizeof(fr));
+        fr.font_size = px;
+        fr.array_of_unicode_codepoints = fb_cps;
+        fr.num_chars = n_fb;
+        fr.chardata_for_range = p_fb;
+        stbtt_PackFontRanges(&pc, ttf_fb, 0, &fr, 1);
+    }
     stbtt_PackEnd(&pc);
-    free(ttf);
+    free(ttf_pri);
+    free(ttf_fb);
 
-    for (int i = 0; i < 95; i++) pchars[i] = p_ascii[i];
-    for (int i = 0; i < EXTRA_CP_COUNT; i++) pchars[95 + i] = p_extra[i];
+    for (int i = 0; i < n_pri; i++) pchars[pri_slot[i]] = p_pri[i];
+    for (int i = 0; i < n_fb; i++)  pchars[fb_slot[i]]  = p_fb[i];
 
     for (int i = 0; i < TOTAL_GLYPHS; i++) {
         stbtt_packedchar *b = &pchars[i];
@@ -309,18 +353,16 @@ static bool bake_one_font(FontFace *ff, const char *ttf_path, float px) {
 
 static void init_fonts(void) {
     const char *dir = DLIIIV_HOME_DIR "/assets/fonts";
-    char p_reg[256], p_med[256], p_bold[256], p_mono[256];
-    snprintf(p_reg,  sizeof(p_reg),  "%s/Inter-Regular.ttf", dir);
-    snprintf(p_med,  sizeof(p_med),  "%s/Inter-SemiBold.ttf", dir);
-    snprintf(p_bold, sizeof(p_bold), "%s/InterDisplay-Bold.ttf", dir);
+    char p_vcr[256], p_mono[256];
+    snprintf(p_vcr,  sizeof(p_vcr),  "%s/VCR_OSD_MONO.ttf", dir);
     snprintf(p_mono, sizeof(p_mono), "%s/JetBrainsMono-SemiBold.ttf", dir);
 
-    bake_one_font(&g_fonts[FONT_BODY],  p_reg,  16.0f);
-    bake_one_font(&g_fonts[FONT_MED],   p_med,  17.0f);
-    bake_one_font(&g_fonts[FONT_TITLE], p_bold, 22.0f);
-    bake_one_font(&g_fonts[FONT_HERO],  p_bold, 34.0f);
-    bake_one_font(&g_fonts[FONT_MONO],  p_mono, 14.0f);
-    bake_one_font(&g_fonts[FONT_SMALL], p_med,  13.0f);
+    bake_one_font(&g_fonts[FONT_BODY],  p_vcr, p_mono, 15.0f);
+    bake_one_font(&g_fonts[FONT_MED],   p_vcr, p_mono, 16.0f);
+    bake_one_font(&g_fonts[FONT_TITLE], p_vcr, p_mono, 21.0f);
+    bake_one_font(&g_fonts[FONT_HERO],  p_vcr, p_mono, 30.0f);
+    bake_one_font(&g_fonts[FONT_MONO],  p_vcr, p_mono, 14.0f);
+    bake_one_font(&g_fonts[FONT_SMALL], p_vcr, p_mono, 13.0f);
 }
 
 static void destroy_fonts(void) {
@@ -630,6 +672,25 @@ void ui_shutdown(void) {
     ui_suspend_video();
 }
 
+void ui_set_glow_level(int level) {
+    if (level < 0) level = 0;
+    if (level > 2) level = 2;
+    g_glow_level = level;
+}
+
+void ui_draw_busy_overlay(const char *title, const char *subtitle) {
+    if (!g_ren) return;
+    ui_fill_rect(0, 0, SCREEN_W, SCREEN_H, (Color){4, 6, 12, 175});
+    ui_fill_glass(262, 294, 500, 160, 20, (Color){18, 24, 38, 244}, (Color){0, 229, 255, 190});
+    int tw = ui_text_width(FONT_TITLE, title ? title : "WORKING...");
+    ui_draw_text(FONT_TITLE, 512 - tw / 2, 336, (Color){244, 247, 252, 255}, title ? title : "WORKING...");
+    if (subtitle && subtitle[0]) {
+        int sw = ui_text_width(FONT_BODY, subtitle);
+        ui_draw_text(FONT_BODY, 512 - sw / 2, 384, (Color){154, 168, 194, 255}, subtitle);
+    }
+    S.RenderPresent(g_ren);
+}
+
 /* ---------- High-Level Drawing Primitives ---------- */
 void ui_begin_frame(uint8_t bg_r, uint8_t bg_g, uint8_t bg_b,
                     uint8_t h1_r, uint8_t h1_g, uint8_t h1_b,
@@ -650,9 +711,11 @@ void ui_begin_frame(uint8_t bg_r, uint8_t bg_g, uint8_t bg_b,
         S.RenderFillRect(g_ren, &rc);
     }
 
-    /* Ambient Left + Right RGB corner halos (soft obsidian aurora) */
-    ui_draw_glow(130, 140, 420, (Color){h1_r, h1_g, h1_b, 38});
-    ui_draw_glow(SCREEN_W - 140, SCREEN_H - 120, 450, (Color){h2_r, h2_g, h2_b, 34});
+    /* Ambient Left + Right RGB corner halos (intensity scales with user setting) */
+    uint8_t ha1 = g_glow_level == 0 ? 18 : (g_glow_level == 2 ? 64 : 38);
+    uint8_t ha2 = g_glow_level == 0 ? 16 : (g_glow_level == 2 ? 56 : 34);
+    ui_draw_glow(130, 140, 420, (Color){h1_r, h1_g, h1_b, ha1});
+    ui_draw_glow(SCREEN_W - 140, SCREEN_H - 120, 450, (Color){h2_r, h2_g, h2_b, ha2});
     ui_draw_glow(SCREEN_W / 2, 60, 360, (Color){40, 95, 190, 20});
 }
 

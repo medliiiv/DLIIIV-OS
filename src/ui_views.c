@@ -34,113 +34,134 @@ void ui_set_toast(AppState *app, const char *msg, uint32_t ms) {
 }
 
 static int draw_key_pill(int x, int y, const char *key, const char *label, Color acc) {
-    int kw = ui_text_width(FONT_MONO, key) + 12;
+    int kw = ui_text_width(FONT_MONO, key) + 10;
     int lw = ui_text_width(FONT_SMALL, label);
     ui_fill_rrect(x, y, kw, 22, 6, (Color){255, 255, 255, 22});
     ui_draw_rrect_border(x, y, kw, 22, 6, (Color){acc.r, acc.g, acc.b, 90});
-    ui_draw_text(FONT_MONO, x + 6, y + 4, C_TEXT_PRI, key);
-    ui_draw_text(FONT_SMALL, x + kw + 6, y + 4, C_TEXT_SEC, label);
-    return kw + 6 + lw + 18;
+    ui_draw_text(FONT_MONO, x + 5, y + 4, C_TEXT_PRI, key);
+    ui_draw_text(FONT_SMALL, x + kw + 5, y + 5, C_TEXT_SEC, label);
+    return kw + 5 + lw + 12;
 }
 
 static void draw_top_bar(const AppState *app, Color ac1) {
     ui_fill_glass(18, 12, 988, 50, 15, C_GLASS_BG, C_GLASS_RIM);
 
     /* DLIIIV OS Brand Pill */
-    ui_draw_glow(42, 37, 22, (Color){ac1.r, ac1.g, ac1.b, 95});
-    ui_draw_circle(42, 37, 7, ac1);
-    ui_draw_text(FONT_TITLE, 58, 25, C_TEXT_PRI, "DLIIIV");
-    ui_fill_rrect(132, 27, 28, 19, 6, (Color){ac1.r, ac1.g, ac1.b, 38});
-    ui_draw_text(FONT_MONO, 138, 29, ac1, "OS");
+    ui_draw_glow(40, 37, 22, (Color){ac1.r, ac1.g, ac1.b, 95});
+    ui_draw_circle(40, 37, 7, ac1);
+    ui_draw_text(FONT_TITLE, 55, 26, C_TEXT_PRI, "DLIIIV");
+    int bw_brand = ui_text_width(FONT_TITLE, "DLIIIV");
+    int os_x = 55 + bw_brand + 6;
+    int os_w = ui_text_width(FONT_SMALL, "OS") + 10;
+    ui_fill_rrect(os_x, 27, os_w, 19, 6, (Color){ac1.r, ac1.g, ac1.b, 38});
+    ui_draw_text(FONT_SMALL, os_x + 5, 30, ac1, "OS");
 
     /* Navigation Tabs */
     const char *tabs[TAB_COUNT] = {"Home", "Library", "Ports", "RGB", "Music", "Cinema", "System"};
-    int tx = 180;
+    int tx = os_x + os_w + 10;
     for (int i = 0; i < TAB_COUNT; i++) {
-        int tw = ui_text_width(FONT_MED, tabs[i]) + 22;
+        int tw = ui_text_width(FONT_MED, tabs[i]) + 16;
         bool active = ((int)app->tab == i);
         if (active) {
             ui_fill_rrect(tx, 20, tw, 34, 10, (Color){ac1.r, ac1.g, ac1.b, 42});
             ui_draw_rrect_border(tx, 20, tw, 34, 10, (Color){ac1.r, ac1.g, ac1.b, 145});
-            ui_draw_text(FONT_MED, tx + 11, 28, C_TEXT_PRI, tabs[i]);
-            ui_fill_rrect(tx + 10, 50, tw - 20, 3, 1, ac1);
+            ui_draw_text(FONT_MED, tx + 8, 29, C_TEXT_PRI, tabs[i]);
+            ui_fill_rrect(tx + 8, 50, tw - 16, 3, 1, ac1);
         } else {
-            ui_draw_text(FONT_MED, tx + 11, 28, C_TEXT_SEC, tabs[i]);
+            ui_draw_text(FONT_MED, tx + 8, 29, C_TEXT_SEC, tabs[i]);
         }
-        tx += tw + 6;
+        tx += tw + 4;
     }
 
     /* Right Telemetry Strip */
-    int rx = 986;
+    int rx = 990;
 
     /* Battery Badge */
     char bat_s[16];
     snprintf(bat_s, sizeof(bat_s), "%s%d%%", app->sys.battery_charging ? "⚡" : "", app->sys.battery_pct);
-    int bw = ui_text_width(FONT_MONO, bat_s) + 18;
+    int bw = ui_text_width(FONT_MONO, bat_s) + 14;
     rx -= bw;
     Color bcol = app->sys.battery_charging ? C_GREEN : (app->sys.battery_pct <= 20 ? C_RED : C_TEXT_PRI);
     ui_fill_rrect(rx, 23, bw, 28, 8, (Color){255, 255, 255, 16});
-    ui_draw_text(FONT_MONO, rx + 9, 29, bcol, bat_s);
+    ui_draw_text(FONT_MONO, rx + 7, 30, bcol, bat_s);
 
     /* Clock */
-    rx -= 8;
-    int cw = ui_text_width(FONT_MONO, app->sys.clock_str) + 14;
+    rx -= 6;
+    int cw = ui_text_width(FONT_MONO, app->sys.clock_str) + 10;
     rx -= cw;
-    ui_draw_text(FONT_MONO, rx + 7, 29, C_TEXT_PRI, app->sys.clock_str);
+    ui_draw_text(FONT_MONO, rx + 5, 30, C_TEXT_PRI, app->sys.clock_str);
 
-    /* Wi-Fi + Temp or Mini Music Pill */
-    rx -= 10;
-    if (app->media.playing && app->tab != TAB_MUSIC && app->media.cur_track >= 0) {
-        char np[64];
-        snprintf(np, sizeof(np), "♪ %.18s", app->media.tracks[app->media.cur_track].title);
-        int nw = ui_text_width(FONT_SMALL, np) + 18;
-        if (nw > 165) nw = 165;
-        rx -= nw;
-        ui_fill_rrect(rx, 23, nw, 28, 8, (Color){ac1.r, ac1.g, ac1.b, 35});
-        ui_draw_text_clip(FONT_SMALL, rx + 9, 29, nw - 16, ac1, np);
-    } else {
-        char tel[48];
-        snprintf(tel, sizeof(tel), "%s • %d°C", app->sys.wifi_up ? "Wi-Fi" : "Local", app->sys.cpu_temp_c);
-        int tw2 = ui_text_width(FONT_MONO, tel) + 8;
-        rx -= tw2;
-        ui_draw_text(FONT_MONO, rx + 4, 29, app->sys.wifi_up ? C_GREEN : C_TEXT_DIM, tel);
+    /* Wi-Fi + Temp or Mini Music Pill (guaranteed non-overlapping with tabs) */
+    rx -= 8;
+    int avail = rx - (tx + 6);
+    if (avail > 72) {
+        if (app->media.playing && app->tab != TAB_MUSIC && app->media.cur_track >= 0) {
+            char np[64];
+            snprintf(np, sizeof(np), "♪ %.14s", app->media.tracks[app->media.cur_track].title);
+            int nw = ui_text_width(FONT_SMALL, np) + 16;
+            if (nw > avail) nw = avail;
+            rx -= nw;
+            ui_fill_rrect(rx, 23, nw, 28, 8, (Color){ac1.r, ac1.g, ac1.b, 35});
+            ui_draw_text_clip(FONT_SMALL, rx + 8, 30, nw - 14, ac1, np);
+        } else {
+            char tel[48];
+            snprintf(tel, sizeof(tel), "%s %d°C", app->sys.wifi_up ? "WiFi" : "Local", app->sys.cpu_temp_c);
+            int tw2 = ui_text_width(FONT_SMALL, tel) + 6;
+            if (tw2 <= avail) {
+                rx -= tw2;
+                ui_draw_text(FONT_SMALL, rx + 3, 31, app->sys.wifi_up ? C_GREEN : C_TEXT_DIM, tel);
+            }
+        }
     }
 }
 
 static void draw_bottom_bar(const AppState *app, Color ac1) {
     ui_fill_glass(18, 724, 988, 32, 10, (Color){12, 16, 28, 220}, C_GLASS_RIM);
-    int x = 32;
-    x += draw_key_pill(x, 729, "L1/R1", "Switch Tab", ac1);
-    if (app->tab == TAB_HOME) {
-        x += draw_key_pill(x, 729, "A", "Launch / Open", ac1);
-        x += draw_key_pill(x, 729, "X", "Favorite", ac1);
-        draw_key_pill(x, 729, "Select", "RGB Studio", ac1);
+    int x = 30;
+    x += draw_key_pill(x, 729, "L1/R1", "Tab", ac1);
+    if (app->wifi_modal == 1) {
+        x += draw_key_pill(x, 729, "A", "Connect", ac1);
+        x += draw_key_pill(x, 729, "X", "Rescan", ac1);
+        x += draw_key_pill(x, 729, "Y", "Disconnect", ac1);
+        draw_key_pill(x, 729, "B", "Close", ac1);
+    } else if (app->wifi_modal == 2) {
+        x += draw_key_pill(x, 729, "A", "Key", ac1);
+        x += draw_key_pill(x, 729, "X", "Space", ac1);
+        x += draw_key_pill(x, 729, "Y", "Shift", ac1);
+        x += draw_key_pill(x, 729, "Start", "Connect", ac1);
+        draw_key_pill(x, 729, "B", "Del/Back", ac1);
+    } else if (app->tab == TAB_HOME) {
+        x += draw_key_pill(x, 729, "A", "Launch", ac1);
+        x += draw_key_pill(x, 729, "X", "Fav", ac1);
+        x += draw_key_pill(x, 729, "Sel", "RGB Studio", ac1);
+        draw_key_pill(x, 729, "Start", "System", ac1);
     } else if (app->tab == TAB_LIBRARY) {
-        x += draw_key_pill(x, 729, "A", "Launch Game", ac1);
-        x += draw_key_pill(x, 729, "B", "Systems Rail", ac1);
-        x += draw_key_pill(x, 729, "X", app->lib_grid_mode ? "List View" : "Grid View", ac1);
-        x += draw_key_pill(x, 729, "Y", app->lib_fav_only ? "Show All" : "Favorites", ac1);
-        draw_key_pill(x, 729, "L2/R2", "Fast Scroll", ac1);
+        x += draw_key_pill(x, 729, "A", "Launch", ac1);
+        x += draw_key_pill(x, 729, "B", "Systems", ac1);
+        x += draw_key_pill(x, 729, "X", app->lib_grid_mode ? "List" : "Grid", ac1);
+        x += draw_key_pill(x, 729, "Y", app->lib_fav_only ? "All" : "Favs", ac1);
+        draw_key_pill(x, 729, "L2/R2", "Jump", ac1);
     } else if (app->tab == TAB_PORTS) {
-        x += draw_key_pill(x, 729, "A", "Launch Port", ac1);
+        x += draw_key_pill(x, 729, "A", "Launch", ac1);
         x += draw_key_pill(x, 729, "X", "Favorite", ac1);
         draw_key_pill(x, 729, "L2/R2", "Page", ac1);
     } else if (app->tab == TAB_RGB) {
         x += draw_key_pill(x, 729, "L2/R2", "Sub-Tab", ac1);
-        x += draw_key_pill(x, 729, "A", "Save & Apply", ac1);
-        x += draw_key_pill(x, 729, "Y", app->rgb_sync_rings ? "Synced L=R" : "Split L/R", ac1);
-        draw_key_pill(x, 729, "X", "Toggle Power", ac1);
+        x += draw_key_pill(x, 729, "A", "Apply", ac1);
+        x += draw_key_pill(x, 729, "Y", app->rgb_subtab == 0 ? "Switch Page" : (app->rgb_sync_rings ? "Synced L=R" : "Split L/R"), ac1);
+        draw_key_pill(x, 729, "X", "LED Power", ac1);
     } else if (app->tab == TAB_MUSIC) {
-        x += draw_key_pill(x, 729, "A", "Play / Pause", ac1);
-        x += draw_key_pill(x, 729, "X", "Background Mode", ac1);
-        x += draw_key_pill(x, 729, "L2/R2", "Seek +/-10s", ac1);
+        x += draw_key_pill(x, 729, "A", "Play/Pause", ac1);
+        x += draw_key_pill(x, 729, "X", "BG Audio", ac1);
+        x += draw_key_pill(x, 729, "L2/R2", "Seek 10s", ac1);
         draw_key_pill(x, 729, "Y", "Shuffle", ac1);
     } else if (app->tab == TAB_MOVIES) {
-        x += draw_key_pill(x, 729, "A", "Watch Fullscreen", ac1);
-        draw_key_pill(x, 729, "X", "Rescan Media", ac1);
+        x += draw_key_pill(x, 729, "A", "Watch", ac1);
+        draw_key_pill(x, 729, "X", "Rescan", ac1);
     } else {
-        x += draw_key_pill(x, 729, "A", "Adjust / Select", ac1);
-        draw_key_pill(x, 729, "X", "Refresh Telemetry", ac1);
+        x += draw_key_pill(x, 729, "A", "Select / Toggle", ac1);
+        x += draw_key_pill(x, 729, "◀▶", "Adjust", ac1);
+        draw_key_pill(x, 729, "X", "Refresh", ac1);
     }
 }
 
@@ -182,15 +203,18 @@ static void render_home(AppState *app, Color ac1, Color ac2) {
             ui_draw_text_clip(FONT_TITLE, 64, 185, 140, C_TEXT_DIM, s->id);
         }
 
-        /* Metadata & Action Pill */
-        ui_fill_rrect(244, 98, 128, 24, 8, (Color){ac1.r, ac1.g, ac1.b, 42});
-        ui_draw_text(FONT_MONO, 254, 103, ac1, s->fullname[0] ? s->fullname : s->id);
+        /* Metadata & Action Pill (dynamic monospace sizing) */
+        const char *sys_lbl = s->fullname[0] ? s->fullname : s->id;
+        int sys_w = ui_text_width(FONT_MONO, sys_lbl) + 20;
+        if (sys_w > 360) sys_w = 360;
+        ui_fill_rrect(244, 98, sys_w, 24, 8, (Color){ac1.r, ac1.g, ac1.b, 42});
+        ui_draw_text_clip(FONT_MONO, 254, 103, sys_w - 18, ac1, sys_lbl);
 
         if (g->favorite) {
-            ui_draw_text(FONT_SMALL, 386, 103, C_GOLD, "★ Favorite");
+            ui_draw_text(FONT_SMALL, 244 + sys_w + 14, 104, C_GOLD, "★ FAVORITE");
         }
 
-        ui_draw_text_clip(FONT_HERO, 244, 132, 725, C_TEXT_PRI, g->name);
+        ui_draw_text_clip(FONT_HERO, 244, 130, 724, C_TEXT_PRI, g->name);
 
         char meta[160];
         snprintf(meta, sizeof(meta), "%s%s%s%s%s",
@@ -203,21 +227,26 @@ static void render_home(AppState *app, Color ac1, Color ac2) {
         ui_draw_text_wrap(FONT_BODY, 244, 200, 710, 2, 22, (Color){188, 200, 224, 255}, desc);
 
         /* Primary CTA */
-        ui_fill_rrect(244, 268, 176, 38, 12, ac1);
-        ui_draw_text(FONT_MED, 272, 277, (Color){8, 12, 20, 255}, "▶  Launch Game");
+        const char *cta = "▶ LAUNCH GAME";
+        int ctw = ui_text_width(FONT_MED, cta) + 34;
+        ui_fill_rrect(244, 266, ctw, 38, 12, ac1);
+        ui_draw_text(FONT_MED, 244 + 17, 276, (Color){8, 12, 20, 255}, cta);
 
         char stats[96];
-        snprintf(stats, sizeof(stats), "%d Systems  •  %d Games  •  RGB: %s",
+        snprintf(stats, sizeof(stats), "%d Sys • %d Games • RGB: %s",
                  app->lib.sys_count, app->lib.game_count, app->rgb.name);
-        ui_draw_text_clip(FONT_MONO, 438, 279, 535, C_TEXT_DIM, stats);
+        int stx = 244 + ctw + 16;
+        ui_draw_text_clip(FONT_SMALL, stx, 279, 980 - stx, C_TEXT_DIM, stats);
     } else {
-        ui_draw_text(FONT_HERO, 48, 118, C_TEXT_PRI, "Welcome to DLIIIV OS");
+        ui_draw_text(FONT_HERO, 48, 118, C_TEXT_PRI, "WELCOME TO DLIIIV OS");
         ui_draw_text(FONT_BODY, 48, 168, C_TEXT_SEC, "R36 Ultra X Native 1024x768 Obsidian Interface");
     }
 
     /* Recent & Featured Strip */
     ui_draw_text(FONT_MED, 26, 338, C_TEXT_PRI, "Continue & Spotlight");
-    ui_draw_text(FONT_SMALL, 845, 341, C_TEXT_SEC, app->home_row == 0 ? "◀ ▶ Browse Strip" : "▼ Quick Dock");
+    const char *hint_s = (app->home_row == 0) ? "◀ ▶ Browse Strip" : "▼ Quick Dock";
+    int hsw = ui_text_width(FONT_SMALL, hint_s);
+    ui_draw_text(FONT_SMALL, 998 - hsw, 341, C_TEXT_SEC, hint_s);
 
     int strip_n = app->lib.recent_count;
     if (strip_n > 12) strip_n = 12;
@@ -272,10 +301,11 @@ static void render_home(AppState *app, Color ac1, Color ac2) {
         if (sel) ui_draw_glow(dx + dw / 2, dy + dh / 2, 110, (Color){da.r, da.g, da.b, 55});
         ui_fill_glass(dx, dy, dw, dh, 16, sel ? C_GLASS_ALT : C_GLASS_BG, sel ? da : C_GLASS_RIM);
 
-        /* Sleek Dock Emblem */
+        /* Sleek Dock Emblem (centered accurately) */
         ui_fill_rrect(dx + 16, dy + 16, 40, 40, 12, (Color){da.r, da.g, da.b, 38});
-        const char *glyphs[4] = {"★", "●", "♪", "▶"};
-        ui_draw_text(FONT_TITLE, dx + 27, dy + 23, da, glyphs[i]);
+        const char *glyphs[4] = {"★", "■", "♪", "▶"};
+        int gw = ui_text_width(FONT_TITLE, glyphs[i]);
+        ui_draw_text(FONT_TITLE, dx + 16 + (40 - gw) / 2, dy + 25, da, glyphs[i]);
 
         ui_draw_text(FONT_MED, dx + 16, dy + 68, C_TEXT_PRI, dock_titles[i]);
         ui_draw_text_clip(FONT_SMALL, dx + 16, dy + 96, dw - 32, C_TEXT_SEC, dock_sub[i]);
@@ -316,13 +346,12 @@ static void render_library(AppState *app, Color ac1) {
             ui_fill_rrect(34, ry, 232, 40, 10, (Color){ac1.r, ac1.g, ac1.b, focus_sys ? 48 : 26});
             if (focus_sys) ui_draw_rrect_border(34, ry, 232, 40, 10, (Color){ac1.r, ac1.g, ac1.b, 140});
         }
-        ui_draw_text_clip(FONT_MED, 44, ry + 10, 152, sel ? C_TEXT_PRI : C_TEXT_SEC, s->fullname);
-
         char cnt_s[16];
         snprintf(cnt_s, sizeof(cnt_s), "%d", s->game_count);
         int cw = ui_text_width(FONT_MONO, cnt_s) + 12;
+        ui_draw_text_clip(FONT_BODY, 42, ry + 12, 206 - cw, sel ? C_TEXT_PRI : C_TEXT_SEC, s->fullname);
         ui_fill_rrect(258 - cw, ry + 10, cw, 20, 6, (Color){255, 255, 255, sel ? 34 : 16});
-        ui_draw_text(FONT_MONO, 264 - cw, ry + 12, sel ? ac1 : C_TEXT_DIM, cnt_s);
+        ui_draw_text(FONT_MONO, 264 - cw, ry + 13, sel ? ac1 : C_TEXT_DIM, cnt_s);
     }
     ui_clear_clip();
 
@@ -330,12 +359,13 @@ static void render_library(AppState *app, Color ac1) {
     const SystemEntry *cs = &app->lib.systems[app->lib_sys_sel];
     ui_fill_glass(290, 78, 710, 632, 16, C_GLASS_BG, !focus_sys ? ac1 : C_GLASS_RIM);
 
-    ui_draw_text_clip(FONT_TITLE, 312, 94, 420, C_TEXT_PRI, cs->fullname);
     char filter_s[64];
-    snprintf(filter_s, sizeof(filter_s), "%s  •  %d/%d",
-             app->lib_fav_only ? "★ Favorites" : "All Games",
+    snprintf(filter_s, sizeof(filter_s), "%s • %d/%d",
+             app->lib_fav_only ? "★ Favs" : "All",
              cs->game_count > 0 ? app->lib_game_sel + 1 : 0, cs->game_count);
-    ui_draw_text(FONT_MONO, 760, 100, C_TEXT_SEC, filter_s);
+    int fw = ui_text_width(FONT_MONO, filter_s);
+    ui_draw_text(FONT_MONO, 982 - fw, 100, C_TEXT_SEC, filter_s);
+    ui_draw_text_clip(FONT_TITLE, 312, 94, 982 - fw - 328, C_TEXT_PRI, cs->fullname);
 
     /* Build temporary filtered index slice on heap */
     int *vis_idx = app->lib.vis_idx;
@@ -420,15 +450,15 @@ static void render_library(AppState *app, Color ac1) {
         ui_fill_glass(662, 136, 322, 558, 14, (Color){12, 16, 28, 225}, C_GLASS_RIM);
         int tw = 0, th = 0;
         SDL_Texture *tex = ui_get_image_tex(sg->img_path, &tw, &th);
-        if (tex) ui_draw_image_contain(tex, tw, th, 678, 150, 290, 230, 255);
-        else     ui_draw_text(FONT_MONO, 765, 252, C_TEXT_DIM, "NO COVER");
+        if (tex) ui_draw_image_contain(tex, tw, th, 678, 150, 290, 224, 255);
+        else     ui_draw_text(FONT_MONO, 823 - ui_text_width(FONT_MONO, "NO COVER") / 2, 252, C_TEXT_DIM, "NO COVER");
 
-        ui_draw_text_clip(FONT_TITLE, 678, 396, 290, C_TEXT_PRI, sg->name);
+        ui_draw_text_clip(FONT_TITLE, 678, 390, 290, C_TEXT_PRI, sg->name);
         char m[96];
         snprintf(m, sizeof(m), "%s%s%s", sg->developer[0] ? sg->developer : "Classic", sg->year[0] ? " • " : "", sg->year);
-        ui_draw_text_clip(FONT_MONO, 678, 426, 290, ac1, m);
+        ui_draw_text_clip(FONT_MONO, 678, 422, 290, ac1, m);
         const char *ds = sg->desc[0] ? sg->desc : "Ready to launch via hardware-accelerated core.";
-        ui_draw_text_wrap(FONT_BODY, 678, 456, 290, 9, 21, C_TEXT_SEC, ds);
+        ui_draw_text_wrap(FONT_BODY, 678, 452, 290, 10, 21, C_TEXT_SEC, ds);
     }
 }
 
@@ -488,16 +518,17 @@ static void render_ports(AppState *app, Color ac1) {
     ui_fill_rrect(696, 96, 286, 220, 12, (Color){10, 14, 24, 235});
     if (tex) ui_draw_image_contain(tex, tw, th, 704, 104, 270, 204, 255);
 
-    ui_draw_text_wrap(FONT_TITLE, 696, 332, 286, 2, 26, C_TEXT_PRI, sg->name);
+    ui_draw_text_wrap(FONT_TITLE, 696, 330, 286, 2, 26, C_TEXT_PRI, sg->name);
     char tag[96];
-    snprintf(tag, sizeof(tag), "AArch64 / GLES Port  •  #%d of %d", app->port_sel + 1, pn);
-    ui_draw_text(FONT_MONO, 696, 392, ac1, tag);
+    snprintf(tag, sizeof(tag), "AArch64 Port • #%d/%d", app->port_sel + 1, pn);
+    ui_draw_text_clip(FONT_MONO, 696, 390, 286, ac1, tag);
 
     const char *ds = sg->desc[0] ? sg->desc : "Configured for 1024x768 R36 Ultra X with PortMaster & OpenAL ALSA acceleration.";
-    ui_draw_text_wrap(FONT_BODY, 696, 424, 286, 9, 21, C_TEXT_SEC, ds);
+    ui_draw_text_wrap(FONT_BODY, 696, 422, 286, 9, 21, C_TEXT_SEC, ds);
 
     ui_fill_rrect(696, 646, 286, 44, 12, ac1);
-    ui_draw_text(FONT_MED, 772, 658, (Color){8, 12, 20, 255}, "▶  Launch Port");
+    const char *p_cta = "▶ LAUNCH PORT";
+    ui_draw_text(FONT_MED, 696 + (286 - ui_text_width(FONT_MED, p_cta)) / 2, 658, (Color){8, 12, 20, 255}, p_cta);
 }
 
 /* ---------- 4. DLIIIV RGB STUDIO (Interactive 8-LED Stick Preview!) ---------- */
@@ -524,7 +555,8 @@ static void render_rgb_studio(AppState *app, Color ac1, Color ac2) {
         ui_draw_circle(lcx + dx4[i], lcy + dy4[i], 8, lc);
     }
     ui_draw_circle(lcx, lcy, 30, (Color){44, 52, 74, 255});
-    ui_draw_text(FONT_MONO, lcx - 32, 260, C_TEXT_SEC, "LEFT STICK");
+    int lw_s = ui_text_width(FONT_MONO, "LEFT STICK");
+    ui_draw_text(FONT_MONO, lcx - lw_s / 2, 260, C_TEXT_SEC, "LEFT STICK");
 
     /* Right Analog Stick + 4 Hardware LEDs (4..7) */
     int rcx = 794, rcy = 186;
@@ -537,12 +569,13 @@ static void render_rgb_studio(AppState *app, Color ac1, Color ac2) {
         ui_draw_circle(rcx + dx4[i], rcy + dy4[i], 8, rc);
     }
     ui_draw_circle(rcx, rcy, 30, (Color){44, 52, 74, 255});
-    ui_draw_text(FONT_MONO, rcx - 38, 260, C_TEXT_SEC, "RIGHT STICK");
+    int rw_s = ui_text_width(FONT_MONO, "RIGHT STICK");
+    ui_draw_text(FONT_MONO, rcx - rw_s / 2, 260, C_TEXT_SEC, "RIGHT STICK");
 
     /* Center Live Telemetry */
-    ui_fill_rrect(360, 96, 304, 26, 8, (Color){ac1.r, ac1.g, ac1.b, 35});
+    ui_fill_rrect(348, 96, 328, 26, 8, (Color){ac1.r, ac1.g, ac1.b, 35});
     char mode_lbl[64];
-    snprintf(mode_lbl, sizeof(mode_lbl), "STYLE: %s  •  BRIGHT: %d%%",
+    snprintf(mode_lbl, sizeof(mode_lbl), "STYLE: %s • BRIGHT: %d%%",
              rgb_style_name(app->rgb.style), app->rgb.brightness);
     int mlw = ui_text_width(FONT_MONO, mode_lbl);
     ui_draw_text(FONT_MONO, 512 - mlw / 2, 102, ac1, mode_lbl);
@@ -551,7 +584,7 @@ static void render_rgb_studio(AppState *app, Color ac1, Color ac2) {
     ui_draw_text(FONT_TITLE, 512 - nw / 2, 140, C_TEXT_PRI, app->rgb.name);
 
     char hex_s[64];
-    snprintf(hex_s, sizeof(hex_s), "L #%02X%02X%02X   •   R #%02X%02X%02X",
+    snprintf(hex_s, sizeof(hex_s), "L #%02X%02X%02X • R #%02X%02X%02X",
              app->rgb.r1, app->rgb.g1, app->rgb.b1,
              app->rgb.r2, app->rgb.g2, app->rgb.b2);
     int hw = ui_text_width(FONT_MONO, hex_s);
@@ -560,11 +593,11 @@ static void render_rgb_studio(AppState *app, Color ac1, Color ac2) {
     /* Brightness mini bar */
     ui_fill_rrect(390, 220, 244, 10, 5, (Color){255, 255, 255, 22});
     ui_fill_rrect(390, 220, (244 * app->rgb.brightness) / 100, 10, 5, ac1);
-    const char *hk = "FN+L3 Cycle Colors   •   FN+R3 Quick Toggle";
+    const char *hk = "FN+L3 Cycle 36 Presets • FN+R3 Toggle Power";
     ui_draw_text(FONT_SMALL, 512 - ui_text_width(FONT_SMALL, hk) / 2, 248, C_TEXT_DIM, hk);
 
     /* Sub-tab Pills */
-    const char *stabs[4] = {"Colors & Combos (24)", "Animations (7)", "Custom RGB / HSV Mixer", "Brightness & Hotkeys"};
+    const char *stabs[4] = {"Colors & Combos (36)", "Animations (7)", "Custom RGB / HSV Mixer", "Brightness & Hotkeys"};
     int sx = 24;
     for (int i = 0; i < 4; i++) {
         int sw = 235;
@@ -572,8 +605,8 @@ static void render_rgb_studio(AppState *app, Color ac1, Color ac2) {
         ui_fill_glass(sx, 310, sw, 38, 12,
                       sel ? (Color){ac1.r, ac1.g, ac1.b, 44} : C_GLASS_BG,
                       sel ? ac1 : C_GLASS_RIM);
-        int tw = ui_text_width(FONT_MED, stabs[i]);
-        ui_draw_text(FONT_MED, sx + (sw - tw) / 2, 319, sel ? C_TEXT_PRI : C_TEXT_SEC, stabs[i]);
+        int tw = ui_text_width(FONT_MONO, stabs[i]);
+        ui_draw_text(FONT_MONO, sx + (sw - tw) / 2, 322, sel ? C_TEXT_PRI : C_TEXT_SEC, stabs[i]);
         sx += sw + 12;
     }
 
@@ -581,24 +614,39 @@ static void render_rgb_studio(AppState *app, Color ac1, Color ac2) {
     ui_fill_glass(24, 360, 976, 350, 18, C_GLASS_BG, C_GLASS_RIM);
 
     if (app->rgb_subtab == 0) {
-        /* 6 x 4 Preset & Dual Combo Grid */
-        int cols = 6, cw = 148, ch = 74, x0 = 42, y0 = 376, gx = 10, gy = 10;
-        for (int i = 0; i < G_RGB_PRESETS_COUNT; i++) {
+        /* 2 Clean Pages x (6 x 3 = 18 cards): Page 1 Solids (18) / Page 2 Dual Combos (18) */
+        int page = app->rgb_preset_sel / 18;
+        if (page > 1) page = 1;
+
+        ui_fill_rrect(42, 369, 210, 24, 7, page == 0 ? (Color){ac1.r, ac1.g, ac1.b, 45} : (Color){255, 255, 255, 14});
+        ui_draw_text(FONT_SMALL, 54, 374, page == 0 ? ac1 : C_TEXT_SEC, "PAGE 1: SOLIDS (18)");
+        ui_fill_rrect(262, 369, 242, 24, 7, page == 1 ? (Color){ac2.r, ac2.g, ac2.b, 45} : (Color){255, 255, 255, 14});
+        ui_draw_text(FONT_SMALL, 274, 374, page == 1 ? ac2 : C_TEXT_SEC, "PAGE 2: DUAL COMBOS (18)");
+        const char *pg_hint = "Press [Y] or Arrow Past Edge to Flip";
+        ui_draw_text(FONT_SMALL, 980 - ui_text_width(FONT_SMALL, pg_hint), 374, C_TEXT_DIM, pg_hint);
+
+        int cols = 6, cw = 148, ch = 90, x0 = 42, y0 = 402, gx = 10, gy = 10;
+        int start = page * 18;
+        int end = start + 18;
+        if (end > G_RGB_PRESETS_COUNT) end = G_RGB_PRESETS_COUNT;
+        for (int i = start; i < end; i++) {
             const RgbPreset *p = &G_RGB_PRESETS[i];
-            int r = i / cols, c = i % cols;
+            int idx = i - start;
+            int r = idx / cols, c = idx % cols;
             int x = x0 + c * (cw + gx), y = y0 + r * (ch + gy);
             bool sel = (app->rgb_preset_sel == i);
             ui_fill_glass(x, y, cw, ch, 12, sel ? C_GLASS_ALT : (Color){12, 16, 28, 210}, sel ? ac1 : C_GLASS_RIM);
 
             if (p->is_combo) {
-                ui_draw_circle(x + 22, y + 32, 10, (Color){p->r1, p->g1, p->b1, 255});
-                ui_draw_circle(x + 36, y + 32, 10, (Color){p->r2, p->g2, p->b2, 255});
+                ui_draw_circle(x + 20, y + 32, 10, (Color){p->r1, p->g1, p->b1, 255});
+                ui_draw_circle(x + 34, y + 32, 10, (Color){p->r2, p->g2, p->b2, 255});
+                ui_draw_text_wrap(FONT_SMALL, x + 48, y + 22, cw - 54, 2, 15, sel ? C_TEXT_PRI : C_TEXT_SEC, p->label);
+                ui_draw_text(FONT_SMALL, x + 12, y + 66, ac2, "DUAL STICK");
             } else {
-                ui_draw_glow(x + 28, y + 32, 20, (Color){p->r1, p->g1, p->b1, 90});
-                ui_draw_circle(x + 28, y + 32, 12, (Color){p->r1, p->g1, p->b1, 255});
+                ui_draw_glow(x + 26, y + 34, 20, (Color){p->r1, p->g1, p->b1, 90});
+                ui_draw_circle(x + 26, y + 34, 12, (Color){p->r1, p->g1, p->b1, 255});
+                ui_draw_text_wrap(FONT_SMALL, x + 46, y + 24, cw - 52, 2, 16, sel ? C_TEXT_PRI : C_TEXT_SEC, p->label);
             }
-            ui_draw_text_clip(FONT_SMALL, x + 50, y + 24, cw - 58, sel ? C_TEXT_PRI : C_TEXT_SEC, p->label);
-            if (p->is_combo) ui_draw_text(FONT_MONO, x + 50, y + 44, C_TEXT_DIM, "DUAL");
         }
     } else if (app->rgb_subtab == 1) {
         /* 7 Animation Cards */
@@ -624,15 +672,18 @@ static void render_rgb_studio(AppState *app, Color ac1, Color ac2) {
             ui_fill_glass(x, y, w, h, 14, sel ? C_GLASS_ALT : (Color){12, 16, 28, 210},
                           sel ? ac1 : (cur ? C_GREEN : C_GLASS_RIM));
             ui_draw_text(FONT_MED, x + 18, y + 14, C_TEXT_PRI, anames[i]);
-            ui_draw_text_clip(FONT_SMALL, x + 18, y + 42, w - 95, C_TEXT_SEC, adesc[i]);
-            if (cur) ui_draw_text(FONT_MONO, x + w - 72, y + 16, C_GREEN, "ACTIVE");
+            ui_draw_text_clip(FONT_SMALL, x + 18, y + 43, w - 36, C_TEXT_SEC, adesc[i]);
+            if (cur) {
+                int aw = ui_text_width(FONT_MONO, "ACTIVE");
+                ui_draw_text(FONT_MONO, x + w - aw - 16, y + 16, C_GREEN, "ACTIVE");
+            }
         }
     } else if (app->rgb_subtab == 2) {
-        /* Custom Mixer Rows: 0=Sync L=R, 1..3=L R/G/B, 4..6=R R/G/B, 7=Hue */
+        /* Custom Mixer Rows */
         const char *labels[8] = {
             "Link Rings (Sync L = R)",
-            "Left Stick — Red", "Left Stick — Green", "Left Stick — Blue",
-            "Right Stick — Red", "Right Stick — Green", "Right Stick — Blue",
+            "Left Stick - Red", "Left Stick - Green", "Left Stick - Blue",
+            "Right Stick - Red", "Right Stick - Green", "Right Stick - Blue",
             "Master Brightness (%)"
         };
         int vals[8] = {
@@ -652,16 +703,16 @@ static void render_rgb_studio(AppState *app, Color ac1, Color ac2) {
             int y = 376 + i * 40;
             bool sel = (app->rgb_mixer_row == i);
             if (sel) ui_fill_rrect(44, y, 936, 34, 10, (Color){255, 255, 255, 22});
-            ui_draw_text(FONT_MED, 60, y + 6, sel ? C_TEXT_PRI : C_TEXT_SEC, labels[i]);
+            ui_draw_text(FONT_MED, 60, y + 8, sel ? C_TEXT_PRI : C_TEXT_SEC, labels[i]);
             if (i == 0) {
-                ui_draw_text(FONT_MONO, 360, y + 8, app->rgb_sync_rings ? C_GREEN : C_TEXT_DIM,
+                ui_draw_text(FONT_MONO, 376, y + 9, app->rgb_sync_rings ? C_GREEN : C_TEXT_DIM,
                              app->rgb_sync_rings ? "[ LINKED: BOTH STICKS MATCH ]" : "[ INDEPENDENT: LEFT & RIGHT ]");
             } else {
-                ui_fill_rrect(360, y + 12, 480, 10, 5, (Color){255, 255, 255, 22});
-                ui_fill_rrect(360, y + 12, (480 * vals[i]) / maxv[i], 10, 5, bcols[i]);
+                ui_fill_rrect(376, y + 12, 470, 10, 5, (Color){255, 255, 255, 22});
+                ui_fill_rrect(376, y + 12, (470 * vals[i]) / maxv[i], 10, 5, bcols[i]);
                 char vbuf[16];
                 snprintf(vbuf, sizeof(vbuf), i == 7 ? "%d%%" : "%3d", vals[i]);
-                ui_draw_text(FONT_MONO, 864, y + 8, C_TEXT_PRI, vbuf);
+                ui_draw_text(FONT_MONO, 868, y + 9, C_TEXT_PRI, vbuf);
             }
         }
     } else {
@@ -673,17 +724,17 @@ static void render_rgb_studio(AppState *app, Color ac1, Color ac2) {
         ui_fill_rrect(52, 476, (760 * app->rgb.brightness) / 100, 22, 11, ac1);
         char bstr[16];
         snprintf(bstr, sizeof(bstr), "%d%%", app->rgb.brightness);
-        ui_draw_text(FONT_TITLE, 836, 472, C_TEXT_PRI, bstr);
+        ui_draw_text(FONT_TITLE, 836, 474, C_TEXT_PRI, bstr);
 
         ui_fill_glass(52, 536, 440, 134, 14, (Color){12, 16, 28, 210}, C_GLASS_RIM);
         ui_draw_text(FONT_MED, 74, 556, ac1, "Hardware Hotkeys Active Everywhere");
-        ui_draw_text(FONT_BODY, 74, 590, C_TEXT_SEC, "FN + L3   : Cycle through 24 RGB presets");
-        ui_draw_text(FONT_BODY, 74, 622, C_TEXT_SEC, "FN + R3   : Instant LEDs On / Off toggle");
+        ui_draw_text(FONT_BODY, 74, 590, C_TEXT_SEC, "FN + L3 : Cycle through 36 RGB presets");
+        ui_draw_text(FONT_BODY, 74, 622, C_TEXT_SEC, "FN + R3 : Instant LEDs On / Off toggle");
 
         ui_fill_glass(514, 536, 452, 134, 14, (Color){12, 16, 28, 210}, C_GLASS_RIM);
         ui_draw_text(FONT_MED, 536, 556, ac2, "Power & Sleep Integration");
-        ui_draw_text(FONT_BODY, 536, 590, C_TEXT_SEC, "LEDs automatically fade dark on sleep and restore");
-        ui_draw_text(FONT_BODY, 536, 622, C_TEXT_SEC, "your exact configuration when waking up.");
+        ui_draw_text(FONT_BODY, 536, 590, C_TEXT_SEC, "LEDs fade dark on sleep and restore your");
+        ui_draw_text(FONT_BODY, 536, 622, C_TEXT_SEC, "exact dual-ring setup on wake.");
     }
 }
 
@@ -739,7 +790,7 @@ static void render_music(AppState *app, Color ac1, Color ac2) {
     ui_fill_rrect(46, 388, 340, 6, 3, (Color){255, 255, 255, 28});
     ui_fill_rrect(46, 388, (int)(340 * frac), 6, 3, ac1);
     ui_draw_text(FONT_MONO, 46, 400, C_TEXT_DIM, ts1);
-    ui_draw_text(FONT_MONO, 340, 400, C_TEXT_DIM, ts2);
+    ui_draw_text(FONT_MONO, 386 - ui_text_width(FONT_MONO, ts2), 400, C_TEXT_DIM, ts2);
 
     /* Tracklist */
     ui_draw_text(FONT_MONO, 46, 426, C_TEXT_DIM, "LIBRARY TRACKS");
@@ -766,8 +817,9 @@ static void render_music(AppState *app, Color ac1, Color ac2) {
             ui_fill_rrect(42, ry, 348, 40, 10,
                           sel ? (Color){ac1.r, ac1.g, ac1.b, 42} : (Color){255, 255, 255, 10});
             if (sel) ui_draw_rrect_border(42, ry, 348, 40, 10, ac1);
-            ui_draw_text_clip(FONT_BODY, 54, ry + 11, 258, playing_this ? ac1 : (sel ? C_TEXT_PRI : C_TEXT_SEC), mt->title);
-            if (mt->has_lrc) ui_draw_text(FONT_MONO, 346, ry + 13, C_GREEN, "LRC");
+            int lrc_w = mt->has_lrc ? (ui_text_width(FONT_MONO, "LRC") + 14) : 0;
+            ui_draw_text_clip(FONT_BODY, 54, ry + 12, 326 - lrc_w, playing_this ? ac1 : (sel ? C_TEXT_PRI : C_TEXT_SEC), mt->title);
+            if (mt->has_lrc) ui_draw_text(FONT_MONO, 378 - ui_text_width(FONT_MONO, "LRC"), ry + 13, C_GREEN, "LRC");
         }
         ui_clear_clip();
     }
@@ -776,8 +828,9 @@ static void render_music(AppState *app, Color ac1, Color ac2) {
     ui_fill_glass(422, 78, 578, 632, 18, C_GLASS_BG, C_GLASS_RIM);
     ui_draw_text(FONT_MONO, 448, 96, C_TEXT_DIM, "SYNCED LYRICS STAGE");
     if (app->media.bg_mode) {
-        ui_fill_rrect(856, 92, 124, 22, 7, (Color){42, 228, 148, 38});
-        ui_draw_text(FONT_MONO, 868, 96, C_GREEN, "BG AUDIO ON");
+        int bgw = ui_text_width(FONT_MONO, "BG AUDIO ON") + 18;
+        ui_fill_rrect(980 - bgw, 92, bgw, 22, 7, (Color){42, 228, 148, 38});
+        ui_draw_text(FONT_MONO, 980 - bgw + 9, 96, C_GREEN, "BG AUDIO ON");
     }
 
     if (app->media.lrc_count <= 0) {
@@ -812,7 +865,7 @@ static void render_music(AppState *app, Color ac1, Color ac2) {
 /* ---------- 6. MOVIE THEATER VIEW ---------- */
 static void render_movies(AppState *app, Color ac1) {
     ui_fill_glass(24, 78, 976, 632, 18, C_GLASS_BG, C_GLASS_RIM);
-    ui_draw_text(FONT_TITLE, 46, 94, C_TEXT_PRI, "DLIIIV Movie Theater (1024×768 Hardware Cinema)");
+    ui_draw_text(FONT_TITLE, 46, 94, C_TEXT_PRI, "DLIIIV Movie Theater (1024x768 Cinema)");
 
     if (app->media.movie_count == 0) {
         ui_draw_text(FONT_MED, 46, 160, C_TEXT_SEC, "No movies detected yet.");
@@ -857,41 +910,217 @@ static void render_movies(AppState *app, Color ac1) {
     ui_clear_clip();
 }
 
-/* ---------- 7. SYSTEM HUB VIEW ---------- */
-static void render_system(AppState *app, Color ac1) {
+/* ---------- 7. SYSTEM CONSOLE (18 Extensive Scrollable Settings) ---------- */
+static void render_system(AppState *app, Color ac1, Color ac2) {
     ui_fill_glass(24, 78, 976, 632, 18, C_GLASS_BG, C_GLASS_RIM);
-    ui_draw_text(FONT_TITLE, 48, 96, C_TEXT_PRI, "R36 Ultra X System Hub (RK3326 • 1 GB RAM • 1024×768)");
+    ui_draw_text(FONT_TITLE, 46, 96, C_TEXT_PRI, "R36 ULTRA X SYSTEM CONSOLE");
+    char idx_s[32];
+    snprintf(idx_s, sizeof(idx_s), "%d / %d SETTINGS", app->sys_sel + 1, SYS_SETTING_COUNT);
+    ui_draw_text(FONT_MONO, 978 - ui_text_width(FONT_MONO, idx_s), 100, ac1, idx_s);
 
-    const char *labels[8] = {
-        "Display Brightness",
-        "Master Audio Volume",
-        "Audio Output Route (Safe Mute-Switch)",
-        "CPU Governor Profile",
-        "Rescan ROMs, Ports & Media",
-        "Switch Launcher (DLIIIV OS / Legacy ES)",
+    static const char *cats[SYS_SETTING_COUNT] = {
+        "NET", "NET", "NET",
+        "UI ", "UI ", "UI ", "UI ",
+        "AUD", "AUD", "AUD",
+        "PRF", "PRF", "PRF", "LIB",
+        "SYS", "SYS", "PWR", "PWR"
+    };
+    static const char *labels[SYS_SETTING_COUNT] = {
+        "Wi-Fi Network Manager (Scan & Connect)",
+        "SSH Remote Shell Access",
+        "Sync Clock via Internet (NTP)",
+        "Display Backlight Brightness",
+        "Ambient Obsidian Glow Level",
+        "Top Bar Clock Format",
+        "Startup Landing Screen",
+        "Master Audio Volume (Safe RK817)",
+        "Audio Output Route (Mute-Switch)",
+        "Background Menu Music",
+        "CPU Governor & Clock Profile",
+        "Mali-G31 GPU Performance Mode",
+        "RetroArch 2D Sharp-Bilinear",
+        "Rescan Games, Ports & Media",
+        "Clear Movie Thumbnail Cache",
+        "Boot Launcher Mode (DLIIIV / ES)",
         "Reboot Console",
         "Power Off Console"
     };
-    char vals[8][96];
-    snprintf(vals[0], 96, "%d%%", app->sys.brightness_pct);
-    snprintf(vals[1], 96, "%d%%", app->sys.volume_pct);
-    snprintf(vals[2], 96, "%s", strcmp(app->sys.audio_path, "HP") == 0 ? "Headphones (3.5mm HP)" : "Dual Stereo Speakers (SPK)");
-    snprintf(vals[3], 96, "%s", app->sys.gov_mode);
-    snprintf(vals[4], 96, "%d Games • %d Tracks • %d Movies", app->lib.game_count, app->media.track_count, app->media.movie_count);
-    snprintf(vals[5], 96, "%s", app->sys.use_es ? "Legacy EmulationStation" : "DLIIIV OS (Active)");
-    snprintf(vals[6], 96, "Restart dArkOS Kernel");
-    snprintf(vals[7], 96, "Safe Sync & Halt");
 
-    for (int i = 0; i < 8; i++) {
-        int y = 148 + i * 64;
+    const char *start_names[5] = {"Home", "Library", "Ports", "Home", "Music"};
+    int st_idx = (app->settings.startup_tab >= 0 && app->settings.startup_tab < 5) ? app->settings.startup_tab : 0;
+    const char *glow_names[3] = {"Subtle", "Vivid", "Max"};
+
+    char vals[SYS_SETTING_COUNT][96];
+    if (app->sys.wifi_up) {
+        snprintf(vals[0], 96, "%s (%s)", app->sys.wifi_ssid, app->sys.wifi_ip[0] ? app->sys.wifi_ip : "Connected");
+    } else {
+        snprintf(vals[0], 96, "Offline - Press [A] to Scan");
+    }
+    snprintf(vals[1], 96, "%s", app->sys.ssh_active ? "ACTIVE (Port 22)" : "Disabled");
+    snprintf(vals[2], 96, "%s - Press [A] to Sync", app->sys.clock_str);
+    snprintf(vals[3], 96, "< %d%% >", app->sys.brightness_pct);
+    snprintf(vals[4], 96, "< %s >", glow_names[app->settings.glow_level % 3]);
+    snprintf(vals[5], 96, "< %s >", app->settings.clock_24h ? "24-Hour" : "12-Hour");
+    snprintf(vals[6], 96, "< %s >", start_names[st_idx]);
+    snprintf(vals[7], 96, "< %d%% >", app->sys.volume_pct);
+    snprintf(vals[8], 96, "< %s >", strcmp(app->sys.audio_path, "HP") == 0 ? "Headphones (HP)" : "Stereo SPK");
+    snprintf(vals[9], 96, "< %s >", app->settings.bg_music ? "Enabled" : "Off");
+    snprintf(vals[10], 96, "< %s >", app->sys.gov_mode);
+    snprintf(vals[11], 96, "< %s >", app->settings.gpu_perf ? "520 MHz Locked" : "Dynamic Scale");
+    snprintf(vals[12], 96, "< %s >", app->settings.ra_shader ? "Sharp-Bilinear ON" : "Raw Pixels");
+    snprintf(vals[13], 96, "%d Games • %d Audio • %d Films", app->lib.game_count, app->media.track_count, app->media.movie_count);
+    snprintf(vals[14], 96, "Press [A] to Free Cached Covers");
+    snprintf(vals[15], 96, "%s", app->sys.use_es ? "Legacy ES Next Boot" : "DLIIIV OS (Active)");
+    snprintf(vals[16], 96, "Restart dArkOS Kernel");
+    snprintf(vals[17], 96, "Safe Sync & Halt");
+
+    int vis = 8, row_h = 68;
+    float tscroll = 0.0f;
+    if (app->sys_sel >= vis / 2) {
+        int max_s = (SYS_SETTING_COUNT - vis) * row_h;
+        tscroll = (float)((app->sys_sel - vis / 2) * row_h);
+        if (tscroll > max_s) tscroll = (float)max_s;
+    }
+    app->sys_scroll += (tscroll - app->sys_scroll) * 0.25f;
+
+    ui_set_clip(40, 140, 944, 552);
+    for (int i = 0; i < SYS_SETTING_COUNT; i++) {
+        int y = 144 + i * row_h - (int)app->sys_scroll;
+        if (y + row_h < 135 || y > 700) continue;
         bool sel = (app->sys_sel == i);
-        ui_fill_glass(46, y, 932, 54, 12,
+        Color cat_col = (i < 3) ? ac1 : ((i >= 16) ? C_GOLD : (i >= 10 && i <= 12 ? ac2 : C_TEXT_DIM));
+        ui_fill_glass(46, y, 932, 56, 12,
                       sel ? (Color){ac1.r, ac1.g, ac1.b, 38} : (Color){12, 16, 28, 210},
                       sel ? ac1 : C_GLASS_RIM);
-        ui_draw_text(FONT_MED, 68, y + 16, sel ? C_TEXT_PRI : C_TEXT_SEC, labels[i]);
+
+        int cw = ui_text_width(FONT_SMALL, cats[i]) + 14;
+        ui_fill_rrect(62, y + 16, cw, 24, 6, (Color){cat_col.r, cat_col.g, cat_col.b, 32});
+        ui_draw_text(FONT_SMALL, 69, y + 21, cat_col, cats[i]);
+
         int vw = ui_text_width(FONT_MONO, vals[i]);
-        Color vc = (i == 6 || i == 7) ? C_GOLD : (sel ? ac1 : C_TEXT_PRI);
-        ui_draw_text(FONT_MONO, 956 - vw, y + 18, vc, vals[i]);
+        int max_lbl = 946 - vw - (62 + cw + 22);
+        ui_draw_text_clip(FONT_MED, 62 + cw + 14, y + 19, max_lbl, sel ? C_TEXT_PRI : C_TEXT_SEC, labels[i]);
+
+        Color vc = (i == 0 && app->sys.wifi_up) || (i == 1 && app->sys.ssh_active) ? C_GREEN
+                   : ((i >= 16) ? C_GOLD : (sel ? ac1 : C_TEXT_PRI));
+        ui_draw_text(FONT_MONO, 956 - vw, y + 20, vc, vals[i]);
+    }
+    ui_clear_clip();
+}
+
+static void render_wifi_modal(AppState *app, Color ac1, Color ac2) {
+    ui_fill_rect(0, 0, SCREEN_W, SCREEN_H, (Color){4, 6, 12, 200});
+
+    if (app->wifi_modal == 1) {
+        /* Wi-Fi Network Scanner List */
+        ui_fill_glass(132, 94, 760, 560, 20, C_GLASS_ALT, ac1);
+        ui_draw_text(FONT_TITLE, 164, 120, C_TEXT_PRI, "WI-FI NETWORK SCANNER");
+        char status_s[96];
+        if (app->sys.wifi_up) snprintf(status_s, sizeof(status_s), "CONNECTED: %s • %s", app->sys.wifi_ssid, app->sys.wifi_ip);
+        else snprintf(status_s, sizeof(status_s), "STATUS: OFFLINE • SELECT NETWORK & PRESS [A]");
+        ui_draw_text_clip(FONT_SMALL, 164, 152, 696, app->sys.wifi_up ? C_GREEN : C_TEXT_SEC, status_s);
+
+        if (app->wifi_count <= 0) {
+            ui_draw_text(FONT_MED, 164, 240, C_TEXT_PRI, "No Wi-Fi networks detected.");
+            ui_draw_text(FONT_BODY, 164, 274, C_TEXT_SEC, "Press [X] to trigger a fresh rk915 scan, or [B] to close.");
+            return;
+        }
+
+        int vis = 8, rh = 54;
+        float tw = 0.0f;
+        if (app->wifi_sel >= vis / 2 && app->wifi_count > vis) {
+            int max_s = (app->wifi_count - vis) * rh;
+            tw = (float)((app->wifi_sel - vis / 2) * rh);
+            if (tw > max_s) tw = (float)max_s;
+        }
+        app->wifi_scroll += (tw - app->wifi_scroll) * 0.28f;
+
+        ui_set_clip(154, 186, 716, 444);
+        for (int i = 0; i < app->wifi_count; i++) {
+            const WifiNet *w = &app->wifi_nets[i];
+            int y = 192 + i * rh - (int)app->wifi_scroll;
+            if (y + rh < 180 || y > 640) continue;
+            bool sel = (app->wifi_sel == i);
+            ui_fill_glass(164, y, 696, 46, 10,
+                          sel ? (Color){ac1.r, ac1.g, ac1.b, 42} : (Color){10, 14, 24, 220},
+                          sel ? ac1 : (w->active ? C_GREEN : C_GLASS_RIM));
+
+            char sig_s[32];
+            snprintf(sig_s, sizeof(sig_s), "%s%d%% • %s", w->active ? "✓ " : "", w->signal, w->sec[0] ? w->sec : "OPEN");
+            int sw = ui_text_width(FONT_MONO, sig_s);
+            ui_draw_text_clip(FONT_MED, 182, y + 14, 660 - sw - 20, w->active ? C_GREEN : C_TEXT_PRI, w->ssid);
+            ui_draw_text(FONT_MONO, 842 - sw, y + 15, w->signal >= 65 ? C_GREEN : (w->signal >= 35 ? C_GOLD : C_RED), sig_s);
+        }
+        ui_clear_clip();
+    } else if (app->wifi_modal == 2) {
+        /* GamePad On-Screen Virtual Keyboard for Wi-Fi Password */
+        const char *ssid = (app->wifi_sel >= 0 && app->wifi_sel < app->wifi_count) ? app->wifi_nets[app->wifi_sel].ssid : "";
+        ui_fill_glass(102, 92, 820, 576, 20, C_GLASS_ALT, ac1);
+
+        char hdr[96];
+        snprintf(hdr, sizeof(hdr), "CONNECT TO: %.28s", ssid);
+        ui_draw_text(FONT_TITLE, 134, 118, C_TEXT_PRI, hdr);
+        const char *sh_lbl = app->kb_shift ? "CAPS / SYMBOLS ON [Y]" : "lowercase [Y: Shift]";
+        ui_draw_text(FONT_SMALL, 890 - ui_text_width(FONT_SMALL, sh_lbl), 124, app->kb_shift ? ac2 : C_TEXT_SEC, sh_lbl);
+
+        /* Password Display Box */
+        ui_fill_glass(134, 158, 756, 52, 12, (Color){10, 14, 24, 245}, ac1);
+        char masked[96];
+        if (app->wifi_pass_show) {
+            snprintf(masked, sizeof(masked), "%s_", app->wifi_pass);
+        } else {
+            size_t len = strlen(app->wifi_pass);
+            if (len > 62) len = 62;
+            for (size_t i = 0; i < len; i++) masked[i] = '*';
+            masked[len] = '_';
+            masked[len + 1] = '\0';
+        }
+        ui_draw_text_clip(FONT_TITLE, 152, 172, 620, C_TEXT_PRI, masked);
+        const char *vis_lbl = app->wifi_pass_show ? "HIDE [Sel]" : "SHOW [Sel]";
+        ui_draw_text(FONT_SMALL, 874 - ui_text_width(FONT_SMALL, vis_lbl), 178, ac1, vis_lbl);
+
+        /* 4 Rows x 12 Character Keys + Row 4 Action Bar (6 Buttons) */
+        static const char *rows_lo[4] = {
+            "1234567890-_",
+            "qwertyuiop@#",
+            "asdfghjkl./:",
+            "zxcvbnm*+=~!"
+        };
+        static const char *rows_hi[4] = {
+            "!@#$%^&*()-+",
+            "QWERTYUIOP[]",
+            "ASDFGHJKL?;\\",
+            "ZXCVBNM,<>/|"
+        };
+        for (int r = 0; r < 4; r++) {
+            const char *row_str = app->kb_shift ? rows_hi[r] : rows_lo[r];
+            for (int c = 0; c < 12; c++) {
+                int kx = 134 + c * 63;
+                int ky = 230 + r * 66;
+                bool sel = (app->kb_row == r && app->kb_col == c);
+                ui_fill_glass(kx, ky, 58, 56, 10,
+                              sel ? ac1 : (Color){16, 22, 36, 235},
+                              sel ? C_TEXT_PRI : C_GLASS_RIM);
+                char ks[2] = {row_str[c], '\0'};
+                int kw = ui_text_width(FONT_TITLE, ks);
+                ui_draw_text(FONT_TITLE, kx + (58 - kw) / 2, ky + 17, sel ? (Color){8, 12, 20, 255} : C_TEXT_PRI, ks);
+            }
+        }
+
+        /* Row 4: 6 Wide Action Keys */
+        const char *acts[6] = {"SHIFT", "SPACE", "DEL", "SHOW", "CONNECT", "CANCEL"};
+        int aw[6] = {104, 130, 96, 104, 180, 112};
+        int ax = 134;
+        for (int c = 0; c < 6; c++) {
+            bool sel = (app->kb_row == 4 && app->kb_col == c);
+            Color fill = sel ? (c == 4 ? C_GREEN : (c == 5 ? C_RED : ac1)) : (c == 4 ? (Color){42, 228, 148, 36} : (Color){16, 22, 36, 235});
+            ui_fill_glass(ax, 512, aw[c], 54, 10, fill, sel ? C_TEXT_PRI : C_GLASS_RIM);
+            int tw = ui_text_width(FONT_MED, acts[c]);
+            ui_draw_text(FONT_MED, ax + (aw[c] - tw) / 2, 529, sel ? (Color){8, 12, 20, 255} : C_TEXT_PRI, acts[c]);
+            ax += aw[c] + 6;
+        }
+        const char *kb_tip = "Gamepad: [A] Press Key • [Start] Connect • [B] Delete / Back";
+        ui_draw_text(FONT_SMALL, 512 - ui_text_width(FONT_SMALL, kb_tip) / 2, 600, C_TEXT_DIM, kb_tip);
     }
 }
 
@@ -909,33 +1138,39 @@ void ui_render_app(AppState *app) {
         case TAB_RGB:     render_rgb_studio(app, ac1, ac2); break;
         case TAB_MUSIC:   render_music(app, ac1, ac2); break;
         case TAB_MOVIES:  render_movies(app, ac1); break;
-        case TAB_SYSTEM:  render_system(app, ac1); break;
+        case TAB_SYSTEM:  render_system(app, ac1, ac2); break;
         default: break;
     }
 
     draw_bottom_bar(app, ac1);
 
+    /* Wi-Fi Selector / Keyboard Modal */
+    if (app->wifi_modal > 0) {
+        render_wifi_modal(app, ac1, ac2);
+    }
+
     /* Confirmation Modal */
     if (app->confirm_modal) {
         ui_fill_rect(0, 0, SCREEN_W, SCREEN_H, (Color){4, 6, 12, 185});
         ui_fill_glass(262, 264, 500, 220, 20, C_GLASS_ALT, ac1);
-        const char *msg = app->confirm_action == 1 ? "Switch Boot Launcher to Legacy EmulationStation?" :
-                          app->confirm_action == 2 ? "Reboot R36 Ultra X Now?" :
-                                                     "Safely Shut Down R36 Ultra X?";
+        const char *msg = app->confirm_action == 1
+            ? (app->sys.use_es ? "Switch Boot Launcher to DLIIIV OS?" : "Switch Boot Launcher to Legacy EmulationStation?")
+            : (app->confirm_action == 2 ? "Reboot R36 Ultra X Now?" : "Safely Shut Down R36 Ultra X?");
         ui_draw_text(FONT_TITLE, 294, 304, C_TEXT_PRI, "Confirm Action");
         ui_draw_text_wrap(FONT_BODY, 294, 348, 436, 2, 24, C_TEXT_SEC, msg);
         ui_fill_rrect(294, 418, 180, 40, 10, ac1);
-        ui_draw_text(FONT_MED, 342, 428, (Color){8, 12, 20, 255}, "A : Confirm");
+        ui_draw_text(FONT_MED, 294 + (180 - ui_text_width(FONT_MED, "A : Confirm")) / 2, 429, (Color){8, 12, 20, 255}, "A : Confirm");
         ui_fill_rrect(494, 418, 180, 40, 10, (Color){255, 255, 255, 24});
-        ui_draw_text(FONT_MED, 542, 428, C_TEXT_PRI, "B : Cancel");
+        ui_draw_text(FONT_MED, 494 + (180 - ui_text_width(FONT_MED, "B : Cancel")) / 2, 429, C_TEXT_PRI, "B : Cancel");
     }
 
     /* Floating Glass Toast */
     if (app->toast[0] && ui_ticks() < app->toast_until) {
         int tw = ui_text_width(FONT_MED, app->toast) + 44;
+        if (tw > 940) tw = 940;
         int tx = (SCREEN_W - tw) / 2;
         ui_fill_glass(tx, 668, tw, 40, 12, (Color){16, 22, 38, 240}, ac1);
-        ui_draw_text(FONT_MED, tx + 22, 678, C_TEXT_PRI, app->toast);
+        ui_draw_text_clip(FONT_MED, tx + 22, 679, tw - 44, C_TEXT_PRI, app->toast);
     }
 
     ui_end_frame();

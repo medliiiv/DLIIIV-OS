@@ -99,14 +99,17 @@ void rgb_toggle_power(void);
 
 /* ---------- Dynamic SDL2 & UI Rendering Primitives ---------- */
 typedef enum {
-    FONT_BODY = 0,     /* 16px Inter-Regular */
-    FONT_MED,          /* 17px Inter-SemiBold */
-    FONT_TITLE,        /* 22px InterDisplay-Bold */
-    FONT_HERO,         /* 32px InterDisplay-Bold */
-    FONT_MONO,         /* 14px JetBrainsMono-SemiBold */
-    FONT_SMALL,        /* 13px Inter-SemiBold */
+    FONT_BODY = 0,     /* 15px VCR OSD Mono */
+    FONT_MED,          /* 16px VCR OSD Mono */
+    FONT_TITLE,        /* 21px VCR OSD Mono */
+    FONT_HERO,         /* 30px VCR OSD Mono */
+    FONT_MONO,         /* 14px VCR OSD Mono */
+    FONT_SMALL,        /* 13px VCR OSD Mono */
     FONT_COUNT
 } FontId;
+
+void ui_set_glow_level(int level);
+void ui_draw_busy_overlay(const char *title, const char *subtitle);
 
 bool ui_init(void);
 void ui_shutdown(void);
@@ -149,7 +152,27 @@ uint32_t ui_audio_queued_bytes(void);
 void     ui_audio_clear(void);
 void     ui_audio_pause(bool pause_on);
 
-/* ---------- System / Hardware State ---------- */
+/* ---------- System / Hardware State & Settings ---------- */
+#define MAX_WIFI_NETS     24
+#define SYS_SETTING_COUNT 18
+
+typedef struct {
+    bool clock_24h;
+    int  startup_tab;   /* 0=Home, 1=Library, 2=Ports, 4=Music */
+    int  glow_level;    /* 0=Subtle, 1=Vivid, 2=Max */
+    bool ra_shader;     /* Sharp-bilinear 2D pixel shader */
+    bool gpu_perf;      /* 520 MHz GPU lock vs Dynamic */
+    bool ssh_enabled;
+    bool bg_music;
+} AppSettings;
+
+typedef struct {
+    char ssid[64];
+    int  signal;
+    char sec[24];
+    bool active;
+} WifiNet;
+
 typedef struct {
     int  battery_pct;
     bool battery_charging;
@@ -161,16 +184,28 @@ typedef struct {
     bool wifi_up;
     char wifi_ssid[64];
     char wifi_ip[32];
-    char gov_mode[24];   /* "performance" / "ondemand" */
+    char gov_mode[24];   /* "performance" / "ondemand" / "powersave" */
     char clock_str[16];
+    bool clock_24h;
     bool use_es;
+    bool ssh_active;
 } SysStatus;
 
+void sys_load_settings(AppSettings *st);
+void sys_save_settings(const AppSettings *st);
 void sys_refresh_status(SysStatus *st, bool force_net);
 void sys_set_brightness(int pct, SysStatus *st);
 void sys_set_volume(int pct, SysStatus *st);
 void sys_toggle_audio_path(SysStatus *st);
 void sys_set_governor(const char *gov, SysStatus *st);
+void sys_set_gpu_perf(bool locked, SysStatus *st);
+void sys_set_ssh(bool enable, SysStatus *st);
+void sys_set_ra_shader(bool enable);
+void sys_sync_time_ntp(SysStatus *st, char *out_msg, size_t cap);
+void sys_clear_thumb_cache(void);
+int  sys_wifi_scan(WifiNet out[MAX_WIFI_NETS]);
+bool sys_wifi_connect(const char *ssid, const char *pass, char *err_out, size_t cap);
+bool sys_wifi_disconnect(SysStatus *st);
 void sys_switch_to_es(bool enable);
 void sys_reboot_now(void);
 void sys_poweroff_now(void);
@@ -327,10 +362,22 @@ typedef struct {
     int         movie_sel;
     float       movie_scroll;
 
-    /* System hub */
+    /* System hub & Settings + Wi-Fi modal */
+    AppSettings settings;
     int         sys_sel;
+    float       sys_scroll;
     bool        confirm_modal;
     int         confirm_action; /* 1=ES, 2=Reboot, 3=Shutdown */
+    int         wifi_modal;     /* 0=Closed, 1=Network List, 2=Password Keyboard */
+    WifiNet     wifi_nets[MAX_WIFI_NETS];
+    int         wifi_count;
+    int         wifi_sel;
+    float       wifi_scroll;
+    char        wifi_pass[80];
+    bool        wifi_pass_show;
+    bool        kb_shift;
+    int         kb_row;
+    int         kb_col;
 
     /* Notifications & smooth animations */
     bool        tool_mode;

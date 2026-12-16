@@ -71,6 +71,118 @@ void ui_handle_input(AppState *app, const bool held[24], const bool pressed[24],
         return;
     }
 
+    if (app->wifi_modal == 1) {
+        if (pressed[ACT_B] || pressed[ACT_START]) {
+            app->wifi_modal = 0;
+        } else if (pressed[ACT_X]) {
+            ui_draw_busy_overlay("SCANNING WI-FI", "Searching rk915 2.4GHz networks...");
+            app->wifi_count = sys_wifi_scan(app->wifi_nets);
+            app->wifi_sel = 0;
+            app->wifi_scroll = 0.0f;
+            ui_set_toast(app, app->wifi_count > 0 ? "Wi-Fi Scan Complete" : "No Wi-Fi Networks Found", 1500);
+        } else if (pressed[ACT_Y]) {
+            sys_wifi_disconnect(&app->sys);
+            app->wifi_count = sys_wifi_scan(app->wifi_nets);
+            ui_set_toast(app, "Wi-Fi Disconnected", 1500);
+        } else if (app->wifi_count > 0) {
+            if (pressed[ACT_UP])   app->wifi_sel = clampi(app->wifi_sel - 1, 0, app->wifi_count - 1);
+            if (pressed[ACT_DOWN]) app->wifi_sel = clampi(app->wifi_sel + 1, 0, app->wifi_count - 1);
+            if (pressed[ACT_A]) {
+                const WifiNet *wn = &app->wifi_nets[app->wifi_sel];
+                bool is_open = (wn->sec[0] == '\0' || strcmp(wn->sec, "--") == 0 || strcasecmp(wn->sec, "OPEN") == 0);
+                if (is_open) {
+                    char msg[96];
+                    ui_draw_busy_overlay("CONNECTING TO WI-FI", wn->ssid);
+                    bool ok = sys_wifi_connect(wn->ssid, "", msg, sizeof(msg));
+                    sys_refresh_status(&app->sys, true);
+                    ui_set_toast(app, msg, 2400);
+                    if (ok) app->wifi_modal = 0;
+                } else {
+                    app->wifi_pass[0] = '\0';
+                    app->wifi_pass_show = false;
+                    app->kb_shift = false;
+                    app->kb_row = 1;
+                    app->kb_col = 0;
+                    app->wifi_modal = 2;
+                }
+            }
+        }
+        return;
+    }
+
+    if (app->wifi_modal == 2) {
+        static const char *rows_lo[4] = {
+            "1234567890-_",
+            "qwertyuiop@#",
+            "asdfghjkl./:",
+            "zxcvbnm*+=~!"
+        };
+        static const char *rows_hi[4] = {
+            "!@#$%^&*()-+",
+            "QWERTYUIOP[]",
+            "ASDFGHJKL?;\\",
+            "ZXCVBNM,<>/|"
+        };
+        if (pressed[ACT_UP]) {
+            app->kb_row = (app->kb_row + 4) % 5;
+            if (app->kb_row == 4 && app->kb_col > 5) app->kb_col = 4;
+        }
+        if (pressed[ACT_DOWN]) {
+            app->kb_row = (app->kb_row + 1) % 5;
+            if (app->kb_row == 4 && app->kb_col > 5) app->kb_col = 4;
+        }
+        int max_c = (app->kb_row == 4) ? 5 : 11;
+        if (pressed[ACT_LEFT])  app->kb_col = (app->kb_col + max_c) % (max_c + 1);
+        if (pressed[ACT_RIGHT]) app->kb_col = (app->kb_col + 1) % (max_c + 1);
+        if (pressed[ACT_Y]) app->kb_shift = !app->kb_shift;
+        if (pressed[ACT_SELECT]) app->wifi_pass_show = !app->wifi_pass_show;
+        if (pressed[ACT_X]) {
+            size_t len = strlen(app->wifi_pass);
+            if (len < sizeof(app->wifi_pass) - 2) { app->wifi_pass[len] = ' '; app->wifi_pass[len + 1] = '\0'; }
+        }
+        if (pressed[ACT_B]) {
+            size_t len = strlen(app->wifi_pass);
+            if (len > 0) app->wifi_pass[len - 1] = '\0';
+            else app->wifi_modal = 1;
+        }
+        bool do_connect = pressed[ACT_START];
+        if (pressed[ACT_A]) {
+            if (app->kb_row < 4) {
+                const char *rstr = app->kb_shift ? rows_hi[app->kb_row] : rows_lo[app->kb_row];
+                size_t len = strlen(app->wifi_pass);
+                if (len < sizeof(app->wifi_pass) - 2) {
+                    app->wifi_pass[len] = rstr[app->kb_col];
+                    app->wifi_pass[len + 1] = '\0';
+                }
+            } else {
+                if (app->kb_col == 0) app->kb_shift = !app->kb_shift;
+                else if (app->kb_col == 1) {
+                    size_t len = strlen(app->wifi_pass);
+                    if (len < sizeof(app->wifi_pass) - 2) { app->wifi_pass[len] = ' '; app->wifi_pass[len + 1] = '\0'; }
+                } else if (app->kb_col == 2) {
+                    size_t len = strlen(app->wifi_pass);
+                    if (len > 0) app->wifi_pass[len - 1] = '\0';
+                } else if (app->kb_col == 3) {
+                    app->wifi_pass_show = !app->wifi_pass_show;
+                } else if (app->kb_col == 4) {
+                    do_connect = true;
+                } else if (app->kb_col == 5) {
+                    app->wifi_modal = 1;
+                }
+            }
+        }
+        if (do_connect && app->wifi_sel >= 0 && app->wifi_sel < app->wifi_count) {
+            const char *ssid = app->wifi_nets[app->wifi_sel].ssid;
+            char msg[96];
+            ui_draw_busy_overlay("CONNECTING TO WI-FI", ssid);
+            bool ok = sys_wifi_connect(ssid, app->wifi_pass, msg, sizeof(msg));
+            sys_refresh_status(&app->sys, true);
+            ui_set_toast(app, msg, 2600);
+            if (ok) app->wifi_modal = 0;
+        }
+        return;
+    }
+
     if (app->confirm_modal) {
         if (pressed[ACT_B] || pressed[ACT_START]) {
             app->confirm_modal = false;
@@ -209,9 +321,17 @@ void ui_handle_input(AppState *app, const bool held[24], const bool pressed[24],
                 break;
             }
             if (pressed[ACT_Y]) {
-                app->rgb_sync_rings = !app->rgb_sync_rings;
-                if (app->rgb_sync_rings) {
-                    app->rgb.r2 = app->rgb.r1; app->rgb.g2 = app->rgb.g1; app->rgb.b2 = app->rgb.b1;
+                if (app->rgb_subtab == 0) {
+                    int page = app->rgb_preset_sel / 18;
+                    int next_page = (page == 0) ? 1 : 0;
+                    app->rgb_preset_sel = next_page * 18 + (app->rgb_preset_sel % 18);
+                    if (app->rgb_preset_sel >= G_RGB_PRESETS_COUNT) app->rgb_preset_sel = G_RGB_PRESETS_COUNT - 1;
+                    apply_preset(app, app->rgb_preset_sel, false);
+                } else {
+                    app->rgb_sync_rings = !app->rgb_sync_rings;
+                    if (app->rgb_sync_rings) {
+                        app->rgb.r2 = app->rgb.r1; app->rgb.g2 = app->rgb.g1; app->rgb.b2 = app->rgb.b1;
+                    }
                 }
             }
 
@@ -323,34 +443,88 @@ void ui_handle_input(AppState *app, const bool held[24], const bool pressed[24],
         }
 
         case TAB_SYSTEM: {
-            if (pressed[ACT_UP])   app->sys_sel = clampi(app->sys_sel - 1, 0, 7);
-            if (pressed[ACT_DOWN]) app->sys_sel = clampi(app->sys_sel + 1, 0, 7);
+            if (pressed[ACT_UP])   app->sys_sel = clampi(app->sys_sel - 1, 0, SYS_SETTING_COUNT - 1);
+            if (pressed[ACT_DOWN]) app->sys_sel = clampi(app->sys_sel + 1, 0, SYS_SETTING_COUNT - 1);
             if (pressed[ACT_X]) {
                 sys_refresh_status(&app->sys, true);
                 ui_set_toast(app, "Hardware Telemetry Refreshed", 1400);
             }
             int dir = pressed[ACT_RIGHT] ? 1 : (pressed[ACT_LEFT] ? -1 : 0);
-            if (app->sys_sel == 0 && (dir != 0 || pressed[ACT_A])) {
+            int s = app->sys_sel;
+            if (s == 0 && pressed[ACT_A]) {
+                ui_draw_busy_overlay("SCANNING WI-FI", "Searching rk915 2.4GHz networks...");
+                app->wifi_count = sys_wifi_scan(app->wifi_nets);
+                app->wifi_sel = 0;
+                app->wifi_scroll = 0.0f;
+                app->wifi_modal = 1;
+            } else if (s == 1 && (dir != 0 || pressed[ACT_A])) {
+                app->settings.ssh_enabled = !app->sys.ssh_active;
+                sys_set_ssh(app->settings.ssh_enabled, &app->sys);
+                sys_save_settings(&app->settings);
+                ui_set_toast(app, app->sys.ssh_active ? "SSH Server Enabled" : "SSH Server Disabled", 1600);
+            } else if (s == 2 && pressed[ACT_A]) {
+                char msg[96];
+                ui_draw_busy_overlay("SYNCING SYSTEM CLOCK", "Contacting NTP servers...");
+                sys_sync_time_ntp(&app->sys, msg, sizeof(msg));
+                ui_set_toast(app, msg, 1800);
+            } else if (s == 3 && (dir != 0 || pressed[ACT_A])) {
                 sys_set_brightness(app->sys.brightness_pct + (dir ? dir * 10 : 10), &app->sys);
-            } else if (app->sys_sel == 1 && (dir != 0 || pressed[ACT_A])) {
+            } else if (s == 4 && (dir != 0 || pressed[ACT_A])) {
+                app->settings.glow_level = (app->settings.glow_level + (dir < 0 ? 2 : 1)) % 3;
+                ui_set_glow_level(app->settings.glow_level);
+                sys_save_settings(&app->settings);
+            } else if (s == 5 && (dir != 0 || pressed[ACT_A])) {
+                app->settings.clock_24h = !app->settings.clock_24h;
+                app->sys.clock_24h = app->settings.clock_24h;
+                sys_refresh_status(&app->sys, false);
+                sys_save_settings(&app->settings);
+            } else if (s == 6 && (dir != 0 || pressed[ACT_A])) {
+                static const int tabs_ring[4] = {TAB_HOME, TAB_LIBRARY, TAB_PORTS, TAB_MUSIC};
+                int idx = 0;
+                for (int k = 0; k < 4; k++) if (tabs_ring[k] == app->settings.startup_tab) { idx = k; break; }
+                idx = (idx + (dir < 0 ? 3 : 1)) % 4;
+                app->settings.startup_tab = tabs_ring[idx];
+                sys_save_settings(&app->settings);
+            } else if (s == 7 && (dir != 0 || pressed[ACT_A])) {
                 sys_set_volume(app->sys.volume_pct + (dir ? dir * 5 : 5), &app->sys);
-            } else if (app->sys_sel == 2 && (dir != 0 || pressed[ACT_A])) {
+            } else if (s == 8 && (dir != 0 || pressed[ACT_A])) {
                 sys_toggle_audio_path(&app->sys);
                 ui_set_toast(app, "Audio Route Updated Safely", 1400);
-            } else if (app->sys_sel == 3 && (dir != 0 || pressed[ACT_A])) {
-                const char *ng = (strcmp(app->sys.gov_mode, "performance") == 0) ? "ondemand" : "performance";
-                sys_set_governor(ng, &app->sys);
-            } else if (app->sys_sel == 4 && pressed[ACT_A]) {
+            } else if (s == 9 && (dir != 0 || pressed[ACT_A])) {
+                app->settings.bg_music = !app->settings.bg_music;
+                app->media.bg_mode = app->settings.bg_music;
+                sys_save_settings(&app->settings);
+            } else if (s == 10 && (dir != 0 || pressed[ACT_A])) {
+                static const char *govs[3] = {"performance", "ondemand", "powersave"};
+                int idx = 0;
+                for (int k = 0; k < 3; k++) if (strcmp(app->sys.gov_mode, govs[k]) == 0) { idx = k; break; }
+                idx = (idx + (dir < 0 ? 2 : 1)) % 3;
+                sys_set_governor(govs[idx], &app->sys);
+                ui_set_toast(app, app->sys.gov_mode, 1400);
+            } else if (s == 11 && (dir != 0 || pressed[ACT_A])) {
+                app->settings.gpu_perf = !app->settings.gpu_perf;
+                sys_set_gpu_perf(app->settings.gpu_perf, &app->sys);
+                sys_save_settings(&app->settings);
+            } else if (s == 12 && (dir != 0 || pressed[ACT_A])) {
+                app->settings.ra_shader = !app->settings.ra_shader;
+                sys_set_ra_shader(app->settings.ra_shader);
+                sys_save_settings(&app->settings);
+                ui_set_toast(app, app->settings.ra_shader ? "2D Sharp-Bilinear Enabled" : "Raw Pixels Enabled", 1500);
+            } else if (s == 13 && pressed[ACT_A]) {
+                ui_draw_busy_overlay("RESCANNING CONSOLE...", "Scanning ROMs, Ports, Music & Movies");
                 lib_scan_all(&app->lib);
                 media_scan(&app->media);
                 ui_set_toast(app, "All Libraries & Media Rescanned", 1800);
-            } else if (app->sys_sel == 5 && pressed[ACT_A]) {
+            } else if (s == 14 && pressed[ACT_A]) {
+                sys_clear_thumb_cache();
+                ui_set_toast(app, "Thumbnail Cache Cleared", 1500);
+            } else if (s == 15 && pressed[ACT_A]) {
                 app->confirm_modal = true;
                 app->confirm_action = 1;
-            } else if (app->sys_sel == 6 && pressed[ACT_A]) {
+            } else if (s == 16 && pressed[ACT_A]) {
                 app->confirm_modal = true;
                 app->confirm_action = 2;
-            } else if (app->sys_sel == 7 && pressed[ACT_A]) {
+            } else if (s == 17 && pressed[ACT_A]) {
                 app->confirm_modal = true;
                 app->confirm_action = 3;
             }
@@ -368,10 +542,13 @@ int main(int argc, char **argv) {
     AppState *app = (AppState *)calloc(1, sizeof(AppState));
     if (!app) return 1;
 
-    app->tab = TAB_HOME;
+    sys_load_settings(&app->settings);
+    app->tab = (AppTab)app->settings.startup_tab;
+    if (app->tab < 0 || app->tab >= TAB_COUNT) app->tab = TAB_HOME;
+    app->sys.clock_24h = app->settings.clock_24h;
     app->lib_grid_mode = true;
     app->rgb_sync_rings = true;
-    app->media.bg_mode = true;
+    app->media.bg_mode = app->settings.bg_music;
 
     for (int i = 1; i + 1 < argc; i++) {
         if (strcmp(argv[i], "--tab") == 0) {
@@ -393,6 +570,7 @@ int main(int argc, char **argv) {
         free(app);
         return 1;
     }
+    ui_set_glow_level(app->settings.glow_level);
 
     ui_draw_splash("Loading Console Libraries & Media...");
     sys_refresh_status(&app->sys, true);

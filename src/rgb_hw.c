@@ -41,13 +41,25 @@ const RgbPreset G_RGB_PRESETS[] = {
     {"crimson2",  "Blood Ruby",        RGB_STYLE_SOLID, 210,   0,  36, 210,   0,  36, false},
     {"cobalt",    "Arctic Cobalt",     RGB_STYLE_SOLID,   0, 160, 255,   0, 160, 255, false},
 
-    /* 6 Signature Dual-Ring Combos */
-    {"cyberpunk", "Cyberpunk Duo",     RGB_STYLE_SOLID, 255,  24, 168,   0, 232, 255, true},
-    {"fire_ice",  "Fire & Ice",        RGB_STYLE_SOLID, 255,  80,  20,   0, 188, 255, true},
-    {"synthwave", "Synthwave Sunset",  RGB_STYLE_SOLID, 180,  42, 255, 255, 148,  32, true},
-    {"toxic",     "Venom Violet",      RGB_STYLE_SOLID, 118, 255,  40, 172,  48, 255, true},
-    {"matrix",    "Matrix Dual",       RGB_STYLE_SOLID,   0, 255, 120,   0, 200, 255, true},
-    {"aurora",    "Aurora Borealis",   RGB_STYLE_SOLID,  24, 235, 180, 124,  76, 255, true},
+    /* 18 Signature Dual-Ring Combos (Left Stick R1G1B1 / Right Stick R2G2B2) */
+    {"cyberpunk",     "Cyberpunk Duo",   RGB_STYLE_SOLID, 255,  24, 168,   0, 232, 255, true},
+    {"fire_ice",      "Fire & Ice",      RGB_STYLE_SOLID, 255,  80,  20,   0, 188, 255, true},
+    {"synthwave",     "Synthwave Neon",  RGB_STYLE_SOLID, 180,  42, 255, 255, 148,  32, true},
+    {"toxic",         "Venom Violet",    RGB_STYLE_SOLID, 118, 255,  40, 172,  48, 255, true},
+    {"matrix",        "Matrix Dual",     RGB_STYLE_SOLID,   0, 255, 120,   0, 200, 255, true},
+    {"aurora",        "Aurora Duo",      RGB_STYLE_SOLID,  24, 235, 180, 124,  76, 255, true},
+    {"miami",         "Miami Vice",      RGB_STYLE_SOLID, 255,  72, 176,  36, 240, 226, true},
+    {"bloodmoon",     "Blood & Void",    RGB_STYLE_SOLID, 255,  16,  48,  92,  24, 255, true},
+    {"joker",         "Joker Neon",      RGB_STYLE_SOLID, 158,  40, 255,  38, 255,  90, true},
+    {"lava_gold",     "Molten Gold",     RGB_STYLE_SOLID, 255,  59,  31, 255, 212,  59, true},
+    {"ocean_deep",    "Pacific Abyss",   RGB_STYLE_SOLID,   0, 114, 255,   0, 255, 200, true},
+    {"cotton_candy",  "Cotton Candy",    RGB_STYLE_SOLID, 255, 120, 206, 110, 214, 255, true},
+    {"emerald_cyber", "Emerald Cyber",   RGB_STYLE_SOLID,   0, 255, 150, 216,  40, 255, true},
+    {"royal_gold",    "Crimson Gold",    RGB_STYLE_SOLID, 230,  30,  77, 255, 200,  60, true},
+    {"ultraviolet",   "Ultraviolet",     RGB_STYLE_SOLID, 123,  44, 255, 255,  46, 196, true},
+    {"solar_eclipse", "Solar Eclipse",   RGB_STYLE_SOLID, 255, 140,  26,  66, 135, 255, true},
+    {"frost_mint",    "Frost & Mint",    RGB_STYLE_SOLID, 142, 232, 255,  46, 255, 168, true},
+    {"triforce",      "Hyrule Duo",      RGB_STYLE_SOLID,  36, 230, 100, 255, 210,  50, true},
 };
 const int G_RGB_PRESETS_COUNT = (int)(sizeof(G_RGB_PRESETS) / sizeof(G_RGB_PRESETS[0]));
 
