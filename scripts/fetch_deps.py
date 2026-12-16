@@ -29,6 +29,7 @@ def download(url: str, dst: Path):
 def main():
     download("https://raw.githubusercontent.com/nothings/stb/master/stb_image.h", SRC / "stb_image.h")
     download("https://raw.githubusercontent.com/nothings/stb/master/stb_truetype.h", SRC / "stb_truetype.h")
+    download("https://raw.githubusercontent.com/freddy2312/SH1106-PiHole-Statistics/main/VCR_OSD_MONO_1.001.ttf", FONTS / "VCR_OSD_MONO.ttf")
 
     inter_zip = FONTS / "Inter-4.1.zip"
     jb_zip = FONTS / "JBMono.zip"
