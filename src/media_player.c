@@ -225,23 +225,44 @@ static void scan_movie_dir(MediaState *ms, const char *dir_path) {
         }
         if (!mv->has_sub) mv->sub_path[0] = '\0';
 
-        /* Check/cache poster thumbnail */
+        /* Check pre-cached poster thumbnail only during startup (missing thumbs are built lazily in Cinema view) */
         char tdir[220];
         snprintf(tdir, sizeof(tdir), "%s/.thumbs", dir);
-        mkdir(tdir, 0755);
         snprintf(mv->thumb_path, sizeof(mv->thumb_path), "%s/%s.jpg", tdir, stem);
-        if (!file_ok(mv->thumb_path)) {
-            char cmd[600];
-            snprintf(cmd, sizeof(cmd),
-                     "ffmpeg -y -v quiet -ss 00:00:05 -i \"%s\" -frames:v 1 -vf \"scale=360:-1\" \"%s\" 2>/dev/null",
-                     full, mv->thumb_path);
-            if (system(cmd) != 0) {}
-        }
         if (!file_ok(mv->thumb_path)) mv->thumb_path[0] = '\0';
     }
     closedir(dir);
 #else
     (void)ms; (void)dir_path;
+#endif
+}
+
+void media_ensure_next_movie_thumb(MediaState *ms) {
+#ifndef _WIN32
+    static int s_checked_up_to = 0;
+    if (ms->movie_count <= 0) { s_checked_up_to = 0; return; }
+    if (s_checked_up_to >= ms->movie_count) return;
+    int idx = s_checked_up_to++;
+    MovieEntry *mv = &ms->movies[idx];
+    if (mv->thumb_path[0]) return;
+    char dir[192], stem[128], tdir[220], out[256];
+    parse_stem(mv->file_path, dir, sizeof(dir), stem, sizeof(stem));
+    snprintf(tdir, sizeof(tdir), "%s/.thumbs", dir);
+    mkdir(tdir, 0755);
+    snprintf(out, sizeof(out), "%s/%s.jpg", tdir, stem);
+    if (!file_ok(out)) {
+        char cmd[600];
+        snprintf(cmd, sizeof(cmd),
+                 "ffmpeg -y -v quiet -ss 00:00:05 -i \"%s\" -frames:v 1 -vf \"scale=360:-1\" \"%s\" 2>/dev/null",
+                 mv->file_path, out);
+        if (system(cmd) != 0) {}
+    }
+    if (file_ok(out)) {
+        ui_invalidate_image_tex(out);
+        snprintf(mv->thumb_path, sizeof(mv->thumb_path), "%s", out);
+    }
+#else
+    (void)ms;
 #endif
 }
 

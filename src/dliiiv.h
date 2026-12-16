@@ -17,7 +17,7 @@
 #define DLIIIV_USE_ES_FLAG  "/opt/dliiiv/.use_emulationstation"
 
 #define MAX_SYSTEMS         96
-#define MAX_GAMES           4096
+#define MAX_GAMES           24576
 #define MAX_TRACKS          512
 #define MAX_MOVIES          256
 #define MAX_LRC_LINES       512
@@ -112,6 +112,7 @@ bool ui_init(void);
 void ui_shutdown(void);
 void ui_suspend_video(void);
 bool ui_resume_video(void);
+void ui_draw_splash(const char *subtitle);
 void ui_begin_frame(uint8_t bg_r, uint8_t bg_g, uint8_t bg_b,
                     uint8_t halo1_r, uint8_t halo1_g, uint8_t halo1_b,
                     uint8_t halo2_r, uint8_t halo2_g, uint8_t halo2_b);
@@ -206,6 +207,7 @@ typedef struct {
     SystemEntry systems[MAX_SYSTEMS];
     int         sys_count;
     GameEntry  *games;
+    int        *vis_idx;
     int         game_count;
     int         game_cap;
     int         port_sys_idx;
@@ -272,6 +274,7 @@ void media_seek_rel(MediaState *ms, double delta_sec);
 void media_next_track(MediaState *ms, int dir);
 void media_tick(MediaState *ms, double dt_sec);
 int  media_active_lrc_index(const MediaState *ms);
+void media_ensure_next_movie_thumb(MediaState *ms);
 void media_launch_movie(MediaState *ms, int idx, const RgbConfig *rgb_cfg);
 void media_shutdown(MediaState *ms);
 

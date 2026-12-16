@@ -337,10 +337,11 @@ static void render_library(AppState *app, Color ac1) {
              cs->game_count > 0 ? app->lib_game_sel + 1 : 0, cs->game_count);
     ui_draw_text(FONT_MONO, 760, 100, C_TEXT_SEC, filter_s);
 
-    /* Build temporary filtered index slice */
-    int vis_idx[MAX_GAMES];
+    /* Build temporary filtered index slice on heap */
+    int *vis_idx = app->lib.vis_idx;
+    if (!vis_idx) return;
     int vn = 0;
-    for (int i = 0; i < cs->game_count; i++) {
+    for (int i = 0; i < cs->game_count && vn < MAX_GAMES; i++) {
         int gi = cs->first_game + i;
         if (app->lib_fav_only && !app->lib.games[gi].favorite) continue;
         vis_idx[vn++] = gi;

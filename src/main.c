@@ -138,11 +138,14 @@ void ui_handle_input(AppState *app, const bool held[24], const bool pressed[24],
                 if (pressed[ACT_A] || pressed[ACT_RIGHT]) app->lib_focus = 1;
             } else {
                 const SystemEntry *cs = &app->lib.systems[app->lib_sys_sel];
-                int vis[MAX_GAMES], vn = 0;
-                for (int i = 0; i < cs->game_count; i++) {
-                    int gi = cs->first_game + i;
-                    if (app->lib_fav_only && !app->lib.games[gi].favorite) continue;
-                    vis[vn++] = gi;
+                int *vis = app->lib.vis_idx;
+                int vn = 0;
+                if (vis) {
+                    for (int i = 0; i < cs->game_count && vn < MAX_GAMES; i++) {
+                        int gi = cs->first_game + i;
+                        if (app->lib_fav_only && !app->lib.games[gi].favorite) continue;
+                        vis[vn++] = gi;
+                    }
                 }
                 if (pressed[ACT_B]) { app->lib_focus = 0; break; }
                 if (pressed[ACT_X]) { app->lib_grid_mode = !app->lib_grid_mode; break; }
@@ -159,8 +162,18 @@ void ui_handle_input(AppState *app, const bool held[24], const bool pressed[24],
                     if (pressed[ACT_DOWN]) app->lib_game_sel = clampi(app->lib_game_sel + 1, 0, vn - 1);
                     if (pressed[ACT_LEFT]) { app->lib_focus = 0; break; }
                 }
-                if (pressed[ACT_L2]) app->lib_game_sel = clampi(app->lib_game_sel - 9, 0, vn - 1);
-                if (pressed[ACT_R2]) app->lib_game_sel = clampi(app->lib_game_sel + 9, 0, vn - 1);
+                if (pressed[ACT_L2]) {
+                    app->lib_game_sel = clampi(app->lib_game_sel - 12, 0, vn - 1);
+                    char jb[96];
+                    snprintf(jb, sizeof(jb), "%.26s (%d/%d)", app->lib.games[vis[app->lib_game_sel]].name, app->lib_game_sel + 1, vn);
+                    ui_set_toast(app, jb, 1100);
+                }
+                if (pressed[ACT_R2]) {
+                    app->lib_game_sel = clampi(app->lib_game_sel + 12, 0, vn - 1);
+                    char jb[96];
+                    snprintf(jb, sizeof(jb), "%.26s (%d/%d)", app->lib.games[vis[app->lib_game_sel]].name, app->lib_game_sel + 1, vn);
+                    ui_set_toast(app, jb, 1100);
+                }
                 if (pressed[ACT_A]) launch_selected_game(app, vis[app->lib_game_sel]);
             }
             break;
@@ -374,19 +387,19 @@ int main(int argc, char **argv) {
 
     rgb_load_config(&app->rgb);
     rgb_notify_daemon_reload(&app->rgb);
+
+    if (!ui_init()) {
+        fprintf(stderr, "[dliiiv-os] Failed to initialize SDL2 KMSDRM video.\n");
+        free(app);
+        return 1;
+    }
+
+    ui_draw_splash("Loading Console Libraries & Media...");
     sys_refresh_status(&app->sys, true);
     lib_init(&app->lib);
     lib_scan_all(&app->lib);
     media_init(&app->media);
     media_scan(&app->media);
-
-    if (!ui_init()) {
-        fprintf(stderr, "[dliiiv-os] Failed to initialize SDL2 KMSDRM video.\n");
-        media_shutdown(&app->media);
-        lib_free(&app->lib);
-        free(app);
-        return 1;
-    }
 
     bool held[24] = {0}, pressed[24] = {0};
     uint32_t last_t = ui_ticks();
@@ -429,6 +442,10 @@ int main(int argc, char **argv) {
             uint8_t leds[8][3];
             rgb_compute_8leds(&app->rgb, app->anim_t, e, leds);
             rgb_hw_send_8leds(leds);
+        }
+
+        if (app->tab == TAB_MOVIES) {
+            media_ensure_next_movie_thumb(&app->media);
         }
 
         ui_render_app(app);

@@ -22,16 +22,18 @@ static void ensure_conf_dir(void) {
 #endif
 }
 
-static void xml_unescape(const char *src, char *dst, size_t cap) {
+static void xml_unescape_len(const char *src, size_t len, char *dst, size_t cap) {
     size_t i = 0;
-    while (*src && i + 1 < cap) {
+    const char *end = src + len;
+    while (src < end && i + 1 < cap) {
         if (*src == '&') {
-            if (strncmp(src, "&amp;", 5) == 0)       { dst[i++] = '&'; src += 5; continue; }
-            if (strncmp(src, "&lt;", 4) == 0)        { dst[i++] = '<'; src += 4; continue; }
-            if (strncmp(src, "&gt;", 4) == 0)        { dst[i++] = '>'; src += 4; continue; }
-            if (strncmp(src, "&quot;", 6) == 0)      { dst[i++] = '"'; src += 6; continue; }
-            if (strncmp(src, "&apos;", 6) == 0)      { dst[i++] = '\''; src += 6; continue; }
-            if (strncmp(src, "&#39;", 5) == 0)       { dst[i++] = '\''; src += 5; continue; }
+            size_t rem = (size_t)(end - src);
+            if (rem >= 5 && strncmp(src, "&amp;", 5) == 0)  { dst[i++] = '&'; src += 5; continue; }
+            if (rem >= 4 && strncmp(src, "&lt;", 4) == 0)   { dst[i++] = '<'; src += 4; continue; }
+            if (rem >= 4 && strncmp(src, "&gt;", 4) == 0)   { dst[i++] = '>'; src += 4; continue; }
+            if (rem >= 6 && strncmp(src, "&quot;", 6) == 0) { dst[i++] = '"'; src += 6; continue; }
+            if (rem >= 6 && strncmp(src, "&apos;", 6) == 0) { dst[i++] = '\''; src += 6; continue; }
+            if (rem >= 5 && strncmp(src, "&#39;", 5) == 0)  { dst[i++] = '\''; src += 5; continue; }
         }
         char ch = *src++;
         if (ch == '\r' || ch == '\n' || ch == '\t') ch = ' ';
@@ -40,26 +42,29 @@ static void xml_unescape(const char *src, char *dst, size_t cap) {
     dst[i] = '\0';
 }
 
-static void extract_xml_tag(const char *block, const char *tag, char *out, size_t cap) {
+static const char *find_bounded(const char *hay, const char *hay_end, const char *needle) {
+    size_t nlen = strlen(needle);
+    if (nlen == 0 || (size_t)(hay_end - hay) < nlen) return NULL;
+    const char *last = hay_end - nlen;
+    for (const char *p = hay; p <= last; p++) {
+        if (*p == *needle && memcmp(p, needle, nlen) == 0) return p;
+    }
+    return NULL;
+}
+
+static void extract_xml_tag_range(const char *blk_s, const char *blk_e, const char *tag, char *out, size_t cap) {
     out[0] = '\0';
     char open_t[48], close_t[48];
     snprintf(open_t, sizeof(open_t), "<%s>", tag);
     snprintf(close_t, sizeof(close_t), "</%s>", tag);
-    const char *s = strstr(block, open_t);
+    const char *s = find_bounded(blk_s, blk_e, open_t);
     if (!s) return;
     s += strlen(open_t);
-    const char *e = strstr(s, close_t);
+    const char *e = find_bounded(s, blk_e, close_t);
     if (!e || e <= s) return;
-    size_t len = (size_t)(e - s);
-    char *tmp = (char *)malloc(len + 1);
-    if (!tmp) return;
-    memcpy(tmp, s, len);
-    tmp[len] = '\0';
-    xml_unescape(tmp, out, cap);
-    free(tmp);
-    /* Trim trailing whitespace */
+    xml_unescape_len(s, (size_t)(e - s), out, cap);
     size_t n = strlen(out);
-    while (n > 0 && (out[n - 1] == ' ')) out[--n] = '\0';
+    while (n > 0 && out[n - 1] == ' ') out[--n] = '\0';
 }
 
 static void join_rom_rel(const char *base_dir, const char *rel, char *out, size_t cap) {
@@ -157,11 +162,14 @@ static int cmp_sys_priority(const char *id) {
 void lib_init(GameLibrary *lib) {
     memset(lib, 0, sizeof(*lib));
     lib->port_sys_idx = -1;
+    lib->vis_idx = (int *)malloc((size_t)MAX_GAMES * sizeof(int));
 }
 
 void lib_free(GameLibrary *lib) {
     free(lib->games);
     lib->games = NULL;
+    free(lib->vis_idx);
+    lib->vis_idx = NULL;
     lib->game_count = 0;
     lib->game_cap = 0;
 }
@@ -192,13 +200,16 @@ static void find_fallback_image(const char *rom_dir, const char *rom_path, bool 
     while (bl > 0 && rom_dir[bl - 1] == '/') bl--;
 
     const char *exts[] = {"png", "jpg", "jpeg", NULL};
-    for (int i = 0; exts[i]; i++) {
-        snprintf(out, cap, "%.*s/images/%s.%s", (int)bl, rom_dir, stem, exts[i]);
-        if (file_exists_nonempty(out)) return;
-        snprintf(out, cap, "%.*s/images/%s-image.%s", (int)bl, rom_dir, stem, exts[i]);
-        if (file_exists_nonempty(out)) return;
-        snprintf(out, cap, "%.*s/covers/%s.%s", (int)bl, rom_dir, stem, exts[i]);
-        if (file_exists_nonempty(out)) return;
+    const char *subdirs[] = {"images", "downloaded_images", "media/images", "covers", "image", "snap", NULL};
+    for (int s = 0; subdirs[s]; s++) {
+        for (int i = 0; exts[i]; i++) {
+            snprintf(out, cap, "%.*s/%s/%s.%s", (int)bl, rom_dir, subdirs[s], stem, exts[i]);
+            if (file_exists_nonempty(out)) return;
+            if (s == 0) {
+                snprintf(out, cap, "%.*s/images/%s-image.%s", (int)bl, rom_dir, stem, exts[i]);
+                if (file_exists_nonempty(out)) return;
+            }
+        }
     }
 
     if (is_ports) {
@@ -300,14 +311,21 @@ void lib_toggle_favorite(GameLibrary *lib, int game_idx) {
     save_favorites(lib);
 }
 
+static int cmp_str_ptr(const void *a, const void *b) {
+    const char *sa = *(const char *const *)a;
+    const char *sb = *(const char *const *)b;
+    return strcmp(sa, sb);
+}
+
 static void scan_one_system(GameLibrary *lib, int sys_idx) {
 #ifndef _WIN32
     SystemEntry *sys = &lib->systems[sys_idx];
     sys->first_game = lib->game_count;
     sys->game_count = 0;
     bool is_ports = (strcmp(sys->id, "ports") == 0);
+    bool is_tools = (strcmp(sys->id, "tools") == 0);
 
-    /* 1. Read gamelist.xml if present */
+    /* 1. Read gamelist.xml with zero per-game heap allocations (up to 32 MB) */
     char gl_path[300];
     size_t dl = strlen(sys->rom_dir);
     while (dl > 0 && sys->rom_dir[dl - 1] == '/') dl--;
@@ -318,7 +336,7 @@ static void scan_one_system(GameLibrary *lib, int sys_idx) {
         fseek(gf, 0, SEEK_END);
         long sz = ftell(gf);
         fseek(gf, 0, SEEK_SET);
-        if (sz > 0 && sz < 8 * 1024 * 1024) {
+        if (sz > 0 && sz < 32 * 1024 * 1024) {
             char *xml = (char *)malloc((size_t)sz + 1);
             if (xml) {
                 size_t got = fread(xml, 1, (size_t)sz, gf);
@@ -327,17 +345,11 @@ static void scan_one_system(GameLibrary *lib, int sys_idx) {
                 while ((cur = strstr(cur, "<game>")) != NULL) {
                     const char *end = strstr(cur, "</game>");
                     if (!end) break;
-                    size_t blen = (size_t)(end - cur) + 7;
-                    char *blk = (char *)malloc(blen + 1);
-                    if (!blk) break;
-                    memcpy(blk, cur, blen);
-                    blk[blen] = '\0';
 
                     char rel_p[256], abs_p[256];
-                    extract_xml_tag(blk, "path", rel_p, sizeof(rel_p));
+                    extract_xml_tag_range(cur, end, "path", rel_p, sizeof(rel_p));
                     join_rom_rel(sys->rom_dir, rel_p, abs_p, sizeof(abs_p));
 
-                    /* Skip uninstalled wrappers folder & non-existent entries */
                     if (abs_p[0] && strstr(abs_p, "_uninstalled") == NULL && file_exists_nonempty(abs_p)) {
                         GameEntry ge;
                         memset(&ge, 0, sizeof(ge));
@@ -345,42 +357,52 @@ static void scan_one_system(GameLibrary *lib, int sys_idx) {
                         snprintf(ge.sys_id, sizeof(ge.sys_id), "%s", sys->id);
                         snprintf(ge.rom_path, sizeof(ge.rom_path), "%s", abs_p);
 
-                        extract_xml_tag(blk, "name", ge.name, sizeof(ge.name));
+                        extract_xml_tag_range(cur, end, "name", ge.name, sizeof(ge.name));
                         if (!ge.name[0]) clean_title_from_filename(abs_p, ge.name, sizeof(ge.name));
 
                         char rel_img[256];
-                        extract_xml_tag(blk, "image", rel_img, sizeof(rel_img));
-                        if (!rel_img[0]) extract_xml_tag(blk, "thumbnail", rel_img, sizeof(rel_img));
+                        extract_xml_tag_range(cur, end, "image", rel_img, sizeof(rel_img));
+                        if (!rel_img[0]) extract_xml_tag_range(cur, end, "thumbnail", rel_img, sizeof(rel_img));
                         join_rom_rel(sys->rom_dir, rel_img, ge.img_path, sizeof(ge.img_path));
                         if (!ge.img_path[0] || !file_exists_nonempty(ge.img_path)) {
                             find_fallback_image(sys->rom_dir, abs_p, is_ports, ge.img_path, sizeof(ge.img_path));
                         }
 
-                        extract_xml_tag(blk, "desc", ge.desc, sizeof(ge.desc));
-                        extract_xml_tag(blk, "developer", ge.developer, sizeof(ge.developer));
-                        extract_xml_tag(blk, "genre", ge.genre, sizeof(ge.genre));
+                        extract_xml_tag_range(cur, end, "desc", ge.desc, sizeof(ge.desc));
+                        extract_xml_tag_range(cur, end, "developer", ge.developer, sizeof(ge.developer));
+                        extract_xml_tag_range(cur, end, "genre", ge.genre, sizeof(ge.genre));
 
                         char rdate[32];
-                        extract_xml_tag(blk, "releasedate", rdate, sizeof(rdate));
+                        extract_xml_tag_range(cur, end, "releasedate", rdate, sizeof(rdate));
                         if (strlen(rdate) >= 4) snprintf(ge.year, sizeof(ge.year), "%.4s", rdate);
 
                         char rat[16], fav[8], pcnt[16];
-                        extract_xml_tag(blk, "rating", rat, sizeof(rat));
+                        extract_xml_tag_range(cur, end, "rating", rat, sizeof(rat));
                         ge.rating = rat[0] ? (float)atof(rat) : 0.0f;
-                        extract_xml_tag(blk, "favorite", fav, sizeof(fav));
+                        extract_xml_tag_range(cur, end, "favorite", fav, sizeof(fav));
                         ge.favorite = (strcasecmp(fav, "true") == 0);
-                        extract_xml_tag(blk, "playcount", pcnt, sizeof(pcnt));
+                        extract_xml_tag_range(cur, end, "playcount", pcnt, sizeof(pcnt));
                         ge.playcount = pcnt[0] ? atoi(pcnt) : 0;
 
                         add_game(lib, &ge);
                     }
-                    free(blk);
                     cur = end + 7;
                 }
                 free(xml);
             }
         }
         fclose(gf);
+    }
+
+    /* Build sorted O(log N) lookup table of XML paths before directory fallback scan */
+    int xml_cnt = lib->game_count - sys->first_game;
+    const char **seen_paths = NULL;
+    if (xml_cnt > 0) {
+        seen_paths = (const char **)malloc((size_t)xml_cnt * sizeof(char *));
+        if (seen_paths) {
+            for (int i = 0; i < xml_cnt; i++) seen_paths[i] = lib->games[sys->first_game + i].rom_path;
+            qsort(seen_paths, (size_t)xml_cnt, sizeof(char *), cmp_str_ptr);
+        }
     }
 
     /* 2. Directory fallback scan for any files missing from gamelist.xml */
@@ -391,16 +413,16 @@ static void scan_one_system(GameLibrary *lib, int sys_idx) {
             if (de->d_name[0] == '.') continue;
             if (!ext_matches(de->d_name, sys->exts)) continue;
             if (is_ports && strcmp(de->d_name, "PortMaster.sh") == 0) continue;
+            if (is_tools && strncmp(de->d_name, "._", 2) == 0) continue;
 
             char full[256];
             snprintf(full, sizeof(full), "%.*s/%s", (int)dl, sys->rom_dir, de->d_name);
             if (!file_exists_nonempty(full)) continue;
 
-            bool dup = false;
-            for (int i = sys->first_game; i < lib->game_count; i++) {
-                if (strcmp(lib->games[i].rom_path, full) == 0) { dup = true; break; }
+            if (seen_paths) {
+                const char *key = full;
+                if (bsearch(&key, seen_paths, (size_t)xml_cnt, sizeof(char *), cmp_str_ptr) != NULL) continue;
             }
-            if (dup) continue;
 
             GameEntry ge;
             memset(&ge, 0, sizeof(ge));
@@ -413,6 +435,7 @@ static void scan_one_system(GameLibrary *lib, int sys_idx) {
         }
         closedir(dir);
     }
+    free(seen_paths);
 
     sys->game_count = lib->game_count - sys->first_game;
     if (sys->game_count > 1) {
@@ -454,6 +477,11 @@ void lib_scan_all(GameLibrary *lib) {
         struct stat st;
         if (stat(sd->path, &st) == 0 && S_ISDIR(st.st_mode)) {
             use_dir = sd->path;
+        } else if (strcmp(sd->name, "pico-8") == 0) {
+            const char *p8cands[] = {"/roms/pico-8/", "/roms/pico8/", "/roms2/pico-8/", "/roms2/pico8/", NULL};
+            for (int p8 = 0; p8cands[p8]; p8++) {
+                if (stat(p8cands[p8], &st) == 0 && S_ISDIR(st.st_mode)) { use_dir = p8cands[p8]; break; }
+            }
         } else if (strncmp(sd->path, "/roms/", 6) == 0) {
             snprintf(alt_dir, sizeof(alt_dir), "/roms2/%s", sd->path + 6);
             if (stat(alt_dir, &st) == 0 && S_ISDIR(st.st_mode)) use_dir = alt_dir;
@@ -496,6 +524,22 @@ void lib_scan_all(GameLibrary *lib) {
         snprintf(cs->sys.cmd_tmpl, sizeof(cs->sys.cmd_tmpl), "%s", sd->command);
         snprintf(cs->sys.def_em, sizeof(cs->sys.def_em), "%s", sd->def_emulator);
         snprintf(cs->sys.def_core, sizeof(cs->sys.def_core), "%s", sd->def_core);
+    }
+
+    /* Also expose /roms/tools (PortMaster installer, System tools) cleanly */
+    if (cand_n < MAX_SYSTEMS) {
+        struct stat tst;
+        const char *tdir = stat("/roms/tools", &tst) == 0 ? "/roms/tools/" : (stat("/opt/cmds", &tst) == 0 ? "/opt/cmds/" : NULL);
+        if (tdir) {
+            SortSys *cs = &cands[cand_n++];
+            memset(cs, 0, sizeof(*cs));
+            cs->prio = 85;
+            snprintf(cs->sys.id, sizeof(cs->sys.id), "tools");
+            snprintf(cs->sys.fullname, sizeof(cs->sys.fullname), "Options & Tools");
+            snprintf(cs->sys.rom_dir, sizeof(cs->sys.rom_dir), "%s", tdir);
+            snprintf(cs->sys.exts, sizeof(cs->sys.exts), ".sh .SH");
+            snprintf(cs->sys.cmd_tmpl, sizeof(cs->sys.cmd_tmpl), "sudo perfmax %%GOVERNOR%% %%ROM%%; nice -n -19 %%ROM%%; sudo perfnorm");
+        }
     }
 
     if (cand_n > 1) qsort(cands, (size_t)cand_n, sizeof(SortSys), cmp_sort_sys);

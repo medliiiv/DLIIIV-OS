@@ -355,26 +355,31 @@ static void init_helper_textures(void) {
         free(buf);
     }
 
-    /* 32x32 top-left rounded corner fill & border arc */
+    /* 64x64 4-quadrant rounded corner fill & border arc atlas (32px per quadrant: TL, TR, BL, BR) */
     {
-        int sz = 32;
+        int q = 32, sz = 64;
         uint8_t *fill = (uint8_t *)malloc((size_t)(sz * sz * 4));
         uint8_t *ring = (uint8_t *)malloc((size_t)(sz * sz * 4));
-        float R = (float)sz;
-        for (int y = 0; y < sz; y++) {
-            for (int x = 0; x < sz; x++) {
-                float dx = (R - 0.5f) - x;
-                float dy = (R - 0.5f) - y;
-                float d = sqrtf(dx * dx + dy * dy);
-                float af = (R - 0.5f) - d;
-                if (af < 0.0f) af = 0.0f;
-                if (af > 1.0f) af = 1.0f;
-                float ar = 1.0f - fabsf(d - (R - 1.2f));
-                if (ar < 0.0f) ar = 0.0f;
-                if (ar > 1.0f) ar = 1.0f;
-                int i = (y * sz + x) * 4;
-                fill[i+0] = 255; fill[i+1] = 255; fill[i+2] = 255; fill[i+3] = (uint8_t)(af * 255.0f);
-                ring[i+0] = 255; ring[i+1] = 255; ring[i+2] = 255; ring[i+3] = (uint8_t)(ar * 255.0f);
+        float R = (float)q;
+        for (int qy = 0; qy < 2; qy++) {
+            for (int qx = 0; qx < 2; qx++) {
+                for (int y = 0; y < q; y++) {
+                    for (int x = 0; x < q; x++) {
+                        float lx = qx == 0 ? (R - 0.5f - x) : (x + 0.5f);
+                        float ly = qy == 0 ? (R - 0.5f - y) : (y + 0.5f);
+                        float d = sqrtf(lx * lx + ly * ly);
+                        float af = (R - 0.5f) - d;
+                        if (af < 0.0f) af = 0.0f;
+                        if (af > 1.0f) af = 1.0f;
+                        float ar = 1.0f - fabsf(d - (R - 1.2f));
+                        if (ar < 0.0f) ar = 0.0f;
+                        if (ar > 1.0f) ar = 1.0f;
+                        int py = qy * q + y, px = qx * q + x;
+                        int i = (py * sz + px) * 4;
+                        fill[i+0] = 255; fill[i+1] = 255; fill[i+2] = 255; fill[i+3] = (uint8_t)(af * 255.0f);
+                        ring[i+0] = 255; ring[i+1] = 255; ring[i+2] = 255; ring[i+3] = (uint8_t)(ar * 255.0f);
+                    }
+                }
             }
         }
         g_tex_corner = S.CreateTexture(g_ren, DL_SDL_PIXEL_ABGR8888, DL_SDL_TEX_STATIC, sz, sz);
@@ -668,6 +673,20 @@ void ui_fill_rect(int x, int y, int w, int h, Color c) {
    Adding RenderCopyEx takes 2 lines! Better yet, let's build corner quads by simple horizontal spans when r<=24!
    Wait: drawing an antialiased/smooth rounded rect with 8-12 horizontal fill rects + middle fill rect is super crisp,
    ZERO texture orientation dependency, and works everywhere! Let's write crisp scanline rounded rect! */
+void ui_draw_splash(const char *subtitle) {
+    if (!g_ren) return;
+    ui_begin_frame(8, 10, 17, 0, 229, 255, 168, 64, 255);
+    ui_draw_glow(SCREEN_W / 2, SCREEN_H / 2 - 20, 220, (Color){0, 212, 255, 68});
+    const char *brand = "DLIIIV OS";
+    int bw = ui_text_width(FONT_HERO, brand);
+    ui_draw_text(FONT_HERO, (SCREEN_W - bw) / 2, SCREEN_H / 2 - 48, (Color){244, 247, 252, 255}, brand);
+    if (subtitle && subtitle[0]) {
+        int sw = ui_text_width(FONT_BODY, subtitle);
+        ui_draw_text(FONT_BODY, (SCREEN_W - sw) / 2, SCREEN_H / 2 + 8, (Color){154, 168, 194, 255}, subtitle);
+    }
+    ui_end_frame();
+}
+
 void ui_fill_rrect(int x, int y, int w, int h, int r, Color c) {
     if (w <= 0 || h <= 0 || c.a == 0) return;
     if (r <= 1) { ui_fill_rect(x, y, w, h, c); return; }
@@ -675,21 +694,25 @@ void ui_fill_rrect(int x, int y, int w, int h, int r, Color c) {
     if (r * 2 > h) r = h / 2;
 
     S.SetRenderDrawColor(g_ren, c.r, c.g, c.b, c.a);
-    SDL_Rect mid = {x, y + r, w, h - 2 * r};
-    S.RenderFillRect(g_ren, &mid);
+    SDL_Rect center = {x, y + r, w, h - 2 * r};
+    SDL_Rect topbar = {x + r, y, w - 2 * r, r};
+    SDL_Rect botbar = {x + r, y + h - r, w - 2 * r, r};
+    if (center.h > 0) S.RenderFillRect(g_ren, &center);
+    if (topbar.w > 0) S.RenderFillRect(g_ren, &topbar);
+    if (botbar.w > 0) S.RenderFillRect(g_ren, &botbar);
 
-    for (int dy = 0; dy < r; dy++) {
-        float fy = (float)r - 0.5f - dy;
-        int dx = (int)floorf((float)r - sqrtf((float)(r * r) - fy * fy) + 0.5f);
-        if (dx < 0) dx = 0;
-        if (dx > r) dx = r;
-        int sw = w - 2 * dx;
-        if (sw > 0) {
-            SDL_Rect top = {x + dx, y + dy, sw, 1};
-            SDL_Rect bot = {x + dx, y + h - 1 - dy, sw, 1};
-            S.RenderFillRect(g_ren, &top);
-            S.RenderFillRect(g_ren, &bot);
-        }
+    if (g_tex_corner) {
+        S.SetTextureColorMod(g_tex_corner, c.r, c.g, c.b);
+        S.SetTextureAlphaMod(g_tex_corner, c.a);
+        SDL_Rect s_tl = {0, 0, 32, 32}, s_tr = {32, 0, 32, 32}, s_bl = {0, 32, 32, 32}, s_br = {32, 32, 32, 32};
+        SDL_Rect d_tl = {x, y, r, r};
+        SDL_Rect d_tr = {x + w - r, y, r, r};
+        SDL_Rect d_bl = {x, y + h - r, r, r};
+        SDL_Rect d_br = {x + w - r, y + h - r, r, r};
+        S.RenderCopy(g_ren, g_tex_corner, &s_tl, &d_tl);
+        S.RenderCopy(g_ren, g_tex_corner, &s_tr, &d_tr);
+        S.RenderCopy(g_ren, g_tex_corner, &s_bl, &d_bl);
+        S.RenderCopy(g_ren, g_tex_corner, &s_br, &d_br);
     }
 }
 
@@ -705,31 +728,25 @@ void ui_draw_rrect_border(int x, int y, int w, int h, int r, Color c) {
     if (r * 2 > h) r = h / 2;
     S.SetRenderDrawColor(g_ren, c.r, c.g, c.b, c.a);
 
-    /* Top & bottom flat edges */
     SDL_Rect t = {x + r, y, w - 2 * r, 1};
     SDL_Rect b = {x + r, y + h - 1, w - 2 * r, 1};
     SDL_Rect l = {x, y + r, 1, h - 2 * r};
     SDL_Rect rr = {x + w - 1, y + r, 1, h - 2 * r};
-    S.RenderFillRect(g_ren, &t);
-    S.RenderFillRect(g_ren, &b);
-    S.RenderFillRect(g_ren, &l);
-    S.RenderFillRect(g_ren, &rr);
+    if (t.w > 0) { S.RenderFillRect(g_ren, &t); S.RenderFillRect(g_ren, &b); }
+    if (l.h > 0) { S.RenderFillRect(g_ren, &l); S.RenderFillRect(g_ren, &rr); }
 
-    /* Smooth corner outline points */
-    int prev_dx = r;
-    for (int dy = 0; dy < r; dy++) {
-        float fy = (float)r - 0.5f - dy;
-        int dx = (int)floorf((float)r - sqrtf((float)(r * r) - fy * fy) + 0.5f);
-        int span = (prev_dx - dx) > 1 ? (prev_dx - dx) : 1;
-        SDL_Rect tl = {x + dx, y + dy, span, 1};
-        SDL_Rect tr = {x + w - dx - span, y + dy, span, 1};
-        SDL_Rect bl = {x + dx, y + h - 1 - dy, span, 1};
-        SDL_Rect br = {x + w - dx - span, y + h - 1 - dy, span, 1};
-        S.RenderFillRect(g_ren, &tl);
-        S.RenderFillRect(g_ren, &tr);
-        S.RenderFillRect(g_ren, &bl);
-        S.RenderFillRect(g_ren, &br);
-        prev_dx = dx;
+    if (g_tex_corner_ring) {
+        S.SetTextureColorMod(g_tex_corner_ring, c.r, c.g, c.b);
+        S.SetTextureAlphaMod(g_tex_corner_ring, c.a);
+        SDL_Rect s_tl = {0, 0, 32, 32}, s_tr = {32, 0, 32, 32}, s_bl = {0, 32, 32, 32}, s_br = {32, 32, 32, 32};
+        SDL_Rect d_tl = {x, y, r, r};
+        SDL_Rect d_tr = {x + w - r, y, r, r};
+        SDL_Rect d_bl = {x, y + h - r, r, r};
+        SDL_Rect d_br = {x + w - r, y + h - r, r, r};
+        S.RenderCopy(g_ren, g_tex_corner_ring, &s_tl, &d_tl);
+        S.RenderCopy(g_ren, g_tex_corner_ring, &s_tr, &d_tr);
+        S.RenderCopy(g_ren, g_tex_corner_ring, &s_bl, &d_bl);
+        S.RenderCopy(g_ren, g_tex_corner_ring, &s_br, &d_br);
     }
 }
 
