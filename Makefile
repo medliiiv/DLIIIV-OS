@@ -19,7 +19,7 @@ build/dliiiv-rgb: $(RGB_SRCS) src/dliiiv.h | build
 
 test:
 	mkdir -p build
-	zig cc -O2 -Wall -Wextra -Werror -Wno-unused-function -Isrc -o build/host_test src/rgb_hw.c src/media_player.c src/host_test.c
+	zig cc -O2 -Wall -Wextra -Werror -Wno-unused-function -Isrc -o build/host_test src/rgb_hw.c src/sys_hw.c src/media_player.c src/host_test.c
 	./build/host_test
 
 clean:
