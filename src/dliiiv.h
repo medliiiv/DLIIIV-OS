@@ -122,6 +122,7 @@ void ui_begin_frame(uint8_t bg_r, uint8_t bg_g, uint8_t bg_b,
 void ui_end_frame(void);
 
 void ui_fill_rect(int x, int y, int w, int h, Color c);
+void ui_draw_line(int x1, int y1, int x2, int y2, Color c);
 void ui_fill_rrect(int x, int y, int w, int h, int r, Color c);
 void ui_draw_rrect_border(int x, int y, int w, int h, int r, Color c);
 void ui_fill_glass(int x, int y, int w, int h, int r, Color bg, Color rim);
@@ -144,6 +145,13 @@ uint32_t ui_ticks(void);
 void     ui_sleep_ms(uint32_t ms);
 void     ui_poll_inputs(bool held[24], bool pressed[24], float *lx, float *ly, float *rx, float *ry, bool *quit_req);
 
+#define REMAP_BTN_COUNT 12
+void     ui_set_input_tuning(int deadzone_pct, int sens_pct, int repeat_spd, const int phys_for_act[REMAP_BTN_COUNT]);
+void     ui_start_btn_capture(void);
+int      ui_poll_captured_btn(void);
+void     ui_cancel_btn_capture(void);
+void     ui_rumble_pulse(int intensity_pct, int duration_ms);
+
 /* Audio streaming hooks for SDL Audio Device */
 bool     ui_audio_open(int freq);
 void     ui_audio_close(void);
@@ -154,17 +162,65 @@ void     ui_audio_pause(bool pause_on);
 
 /* ---------- System / Hardware State & Settings ---------- */
 #define MAX_WIFI_NETS     24
-#define SYS_SETTING_COUNT 18
+#define SYS_SETTING_COUNT 33
+#define PERF_HIST_LEN     60
+
+typedef struct {
+    int  phys_btn[REMAP_BTN_COUNT]; /* default: {1,0,2,3, 4,5,6,7, 12,13,14,15} */
+    bool overridden;
+} ButtonRemap;
 
 typedef struct {
     bool clock_24h;
-    int  startup_tab;   /* 0=Home, 1=Library, 2=Ports, 4=Music */
-    int  glow_level;    /* 0=Subtle, 1=Vivid, 2=Max */
-    bool ra_shader;     /* Sharp-bilinear 2D pixel shader */
-    bool gpu_perf;      /* 520 MHz GPU lock vs Dynamic */
+    bool show_clock;
+    bool show_battery;
+    int  startup_tab;     /* 0..6 */
+    int  glow_level;      /* 0=Subtle, 1=Vivid, 2=Max */
+    bool sort_fav_first;
+    bool default_grid;
+    int  dim_timer_min;   /* 0=Off, 2, 5, 10 */
+    bool ra_shader;       /* 2D Sharp-Bilinear */
+    int  shader_mode;     /* 0=Sharp-Bilinear, 1=Smooth, 2=Raw */
+    bool gpu_perf;        /* 520 MHz Lock vs Dynamic */
     bool ssh_enabled;
     bool bg_music;
+    int  ui_fps_mode;     /* 0=60 FPS, 1=30 FPS, 2=Unlocked */
+    bool show_fps;        /* In-game RetroArch/PPSSPP + top bar FPS badge */
+    int  ff_speed;        /* 0=Max, 1=2x, 2=3x, 3=4x */
+    bool quick_mode;      /* Auto-save + auto-load state */
+    bool rewind_enabled;
+    int  aspect_mode;     /* 0=Auto, 1=4:3, 2=Fullscreen, 3=Integer */
+    int  rumble_pct;      /* 0..100 */
+    int  deadzone_pct;    /* 5..45 */
+    int  stick_sens_pct;  /* 50..200 */
+    int  btn_repeat_spd;  /* 0=Fast, 1=Normal, 2=Relaxed */
+    bool ui_haptics;
 } AppSettings;
+
+typedef struct {
+    int   cpu_pct;
+    int   cpu_mhz;
+    int   gpu_mhz;
+    int   gpu_load_pct;
+    int   ram_used_mb;
+    int   ram_total_mb;
+    int   ram_pct;
+    int   swap_used_mb;
+    int   wifi_sig_pct;
+    int   wifi_dbm;
+    float net_rx_kbps;
+    float net_tx_kbps;
+    float net_peak_kbps;
+    float ui_fps;
+    float frame_ms;
+    float hist_cpu[PERF_HIST_LEN];
+    float hist_ram[PERF_HIST_LEN];
+    float hist_fps[PERF_HIST_LEN];
+    float hist_rx[PERF_HIST_LEN];
+    float hist_tx[PERF_HIST_LEN];
+    float hist_wifi[PERF_HIST_LEN];
+    int   hist_head;
+} PerfTelemetry;
 
 typedef struct {
     char ssid[64];
@@ -193,8 +249,17 @@ typedef struct {
 
 void sys_load_settings(AppSettings *st);
 void sys_save_settings(const AppSettings *st);
+void sys_sync_retroarch(const AppSettings *st, const ButtonRemap *uni_rm);
+void sys_remap_default(ButtonRemap *rm);
+const char *sys_remap_btn_name(int idx);
+const char *sys_phys_btn_name(int raw_id);
+void sys_load_remap(const char *sys_id_or_null, ButtonRemap *out);
+void sys_save_remap(const char *sys_id_or_null, const ButtonRemap *rm, const AppSettings *st);
+void sys_clear_system_remap(const char *sys_id);
+void sys_perf_sample(PerfTelemetry *pt, const SysStatus *sys, double dt_sec);
 void sys_refresh_status(SysStatus *st, bool force_net);
 void sys_set_brightness(int pct, SysStatus *st);
+void sys_set_brightness_raw_temp(int pct);
 void sys_set_volume(int pct, SysStatus *st);
 void sys_toggle_audio_path(SysStatus *st);
 void sys_set_governor(const char *gov, SysStatus *st);
@@ -245,6 +310,7 @@ typedef struct {
     int        *vis_idx;
     int         game_count;
     int         game_cap;
+    bool        sort_fav_first;
     int         port_sys_idx;
     int         recents[24];
     int         recent_count;
@@ -362,13 +428,25 @@ typedef struct {
     int         movie_sel;
     float       movie_scroll;
 
-    /* System hub & Settings + Wi-Fi modal */
-    AppSettings settings;
-    int         sys_sel;
-    float       sys_scroll;
-    bool        confirm_modal;
-    int         confirm_action; /* 1=ES, 2=Reboot, 3=Shutdown */
-    int         wifi_modal;     /* 0=Closed, 1=Network List, 2=Password Keyboard */
+    /* System Console (0=Settings, 1=Live Perf Monitor, 2=Controls & Remap) + Modals */
+    AppSettings   settings;
+    PerfTelemetry perf;
+    ButtonRemap   uni_remap;
+    ButtonRemap   scope_remap;
+    int           sys_subtab;     /* 0=Settings, 1=Live Charts, 2=Controls & Remap */
+    int           ctrl_focus;     /* 0=Scope & Tuning, 1=Button Grid */
+    int           ctrl_scope_idx; /* 0=Universal, 1..sys_count=Per-System */
+    int           ctrl_tune_sel;  /* 0=Scope, 1=Rumble, 2=Deadzone, 3=Sens, 4=Repeat */
+    int           ctrl_btn_sel;   /* 0..11 */
+    bool          ctrl_capturing; /* Waiting for physical button press */
+    float         stick_lx, stick_ly, stick_rx, stick_ry;
+    bool          screen_dimmed;
+    uint32_t      last_input_ms;
+    int           sys_sel;
+    float         sys_scroll;
+    bool          confirm_modal;
+    int           confirm_action; /* 1=ES, 2=Reboot, 3=Shutdown */
+    int           wifi_modal;     /* 0=Closed, 1=Network List, 2=Password Keyboard */
     WifiNet     wifi_nets[MAX_WIFI_NETS];
     int         wifi_count;
     int         wifi_sel;

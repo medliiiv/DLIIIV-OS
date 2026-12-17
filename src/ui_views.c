@@ -77,22 +77,37 @@ static void draw_top_bar(const AppState *app, Color ac1) {
     int rx = 990;
 
     /* Battery Badge */
-    char bat_s[16];
-    snprintf(bat_s, sizeof(bat_s), "%s%d%%", app->sys.battery_charging ? "⚡" : "", app->sys.battery_pct);
-    int bw = ui_text_width(FONT_MONO, bat_s) + 14;
-    rx -= bw;
-    Color bcol = app->sys.battery_charging ? C_GREEN : (app->sys.battery_pct <= 20 ? C_RED : C_TEXT_PRI);
-    ui_fill_rrect(rx, 23, bw, 28, 8, (Color){255, 255, 255, 16});
-    ui_draw_text(FONT_MONO, rx + 7, 30, bcol, bat_s);
+    if (app->settings.show_battery) {
+        char bat_s[16];
+        snprintf(bat_s, sizeof(bat_s), "%s%d%%", app->sys.battery_charging ? "⚡" : "", app->sys.battery_pct);
+        int bw = ui_text_width(FONT_MONO, bat_s) + 14;
+        rx -= bw;
+        Color bcol = app->sys.battery_charging ? C_GREEN : (app->sys.battery_pct <= 20 ? C_RED : C_TEXT_PRI);
+        ui_fill_rrect(rx, 23, bw, 28, 8, (Color){255, 255, 255, 16});
+        ui_draw_text(FONT_MONO, rx + 7, 30, bcol, bat_s);
+        rx -= 6;
+    }
 
     /* Clock */
-    rx -= 6;
-    int cw = ui_text_width(FONT_MONO, app->sys.clock_str) + 10;
-    rx -= cw;
-    ui_draw_text(FONT_MONO, rx + 5, 30, C_TEXT_PRI, app->sys.clock_str);
+    if (app->settings.show_clock) {
+        int cw = ui_text_width(FONT_MONO, app->sys.clock_str) + 10;
+        rx -= cw;
+        ui_draw_text(FONT_MONO, rx + 5, 30, C_TEXT_PRI, app->sys.clock_str);
+        rx -= 6;
+    }
+
+    /* Optional Live FPS Pill when Show FPS Overlay is active */
+    if (app->settings.show_fps && rx - (tx + 6) > 84) {
+        char fps_s[20];
+        snprintf(fps_s, sizeof(fps_s), "%.0fFPS", app->perf.ui_fps > 1.0f ? app->perf.ui_fps : 60.0f);
+        int fw = ui_text_width(FONT_SMALL, fps_s) + 12;
+        rx -= fw;
+        ui_fill_rrect(rx, 24, fw, 26, 7, (Color){42, 228, 148, 30});
+        ui_draw_text(FONT_SMALL, rx + 6, 30, C_GREEN, fps_s);
+        rx -= 6;
+    }
 
     /* Wi-Fi + Temp or Mini Music Pill (guaranteed non-overlapping with tabs) */
-    rx -= 8;
     int avail = rx - (tx + 6);
     if (avail > 72) {
         if (app->media.playing && app->tab != TAB_MUSIC && app->media.cur_track >= 0) {
@@ -158,10 +173,22 @@ static void draw_bottom_bar(const AppState *app, Color ac1) {
     } else if (app->tab == TAB_MOVIES) {
         x += draw_key_pill(x, 729, "A", "Watch", ac1);
         draw_key_pill(x, 729, "X", "Rescan", ac1);
-    } else {
-        x += draw_key_pill(x, 729, "A", "Select / Toggle", ac1);
-        x += draw_key_pill(x, 729, "◀▶", "Adjust", ac1);
-        draw_key_pill(x, 729, "X", "Refresh", ac1);
+    } else if (app->tab == TAB_SYSTEM) {
+        x += draw_key_pill(x, 729, "L2/R2", "Section", ac1);
+        if (app->sys_subtab == 1) {
+            x += draw_key_pill(x, 729, "◀▶", "FPS Cap", ac1);
+            x += draw_key_pill(x, 729, "X", "CPU Mode", ac1);
+            draw_key_pill(x, 729, "Y", "Game FPS HUD", ac1);
+        } else if (app->sys_subtab == 2) {
+            x += draw_key_pill(x, 729, "A", app->ctrl_focus == 1 ? "Rebind" : "Edit Btns", ac1);
+            x += draw_key_pill(x, 729, "B", "Switch Pane", ac1);
+            x += draw_key_pill(x, 729, "X", app->ctrl_focus == 1 ? "Flip A/B" : "Test Vibe", ac1);
+            draw_key_pill(x, 729, "Y", "Reset Scope", ac1);
+        } else {
+            x += draw_key_pill(x, 729, "A", "Select / Toggle", ac1);
+            x += draw_key_pill(x, 729, "◀▶", "Adjust", ac1);
+            draw_key_pill(x, 729, "X", "Refresh", ac1);
+        }
     }
 }
 
@@ -910,38 +937,292 @@ static void render_movies(AppState *app, Color ac1) {
     ui_clear_clip();
 }
 
-/* ---------- 7. SYSTEM CONSOLE (18 Extensive Scrollable Settings) ---------- */
+/* ---------- 7. SYSTEM CONSOLE (3 Sub-Tabs: Settings / Live Monitor / Controls & Remap) ---------- */
+static void draw_chart_trace(int gx, int gy, int gw, int gh, const float *hist, int head,
+                             float max_val, Color col, bool draw_bars) {
+    for (int i = 0; i < PERF_HIST_LEN; i++) {
+        int slot = (head + i) % PERF_HIST_LEN;
+        float v = hist[slot];
+        if (v < 0.0f) v = 0.0f;
+        if (v > max_val) v = max_val;
+        float frac = (max_val > 0.001f) ? (v / max_val) : 0.0f;
+        int x1 = gx + (i * gw) / PERF_HIST_LEN;
+        int x2 = gx + ((i + 1) * gw) / PERF_HIST_LEN;
+        int bw = x2 - x1 - 1;
+        if (bw < 2) bw = 2;
+        int bh = (int)(frac * (float)(gh - 8));
+        if (draw_bars && bh > 0) {
+            ui_fill_rect(x1, gy + gh - bh, bw, bh, (Color){col.r, col.g, col.b, 72});
+        }
+        if (i > 0) {
+            int pslot = (head + i - 1) % PERF_HIST_LEN;
+            float pv = hist[pslot];
+            if (pv < 0.0f) pv = 0.0f;
+            if (pv > max_val) pv = max_val;
+            int px = gx + ((i - 1) * gw) / PERF_HIST_LEN + bw / 2;
+            int py = gy + gh - (int)((pv / max_val) * (float)(gh - 8));
+            int cx = x1 + bw / 2;
+            int cy = gy + gh - bh;
+            ui_draw_line(px, py, cx, cy, col);
+            ui_draw_line(px, py + 1, cx, cy + 1, col);
+        }
+    }
+}
+
+static void render_sys_monitor(AppState *app, Color ac1, Color ac2) {
+    const PerfTelemetry *pt = &app->perf;
+
+    /* Row 1: 4 Real-Time Telemetry Metric Cards */
+    ui_fill_glass(40, 138, 226, 102, 14, (Color){12, 16, 28, 225}, C_GLASS_RIM);
+    ui_draw_text(FONT_SMALL, 56, 150, C_TEXT_DIM, "CPU LOAD");
+    char b1[32], s1[48];
+    snprintf(b1, sizeof(b1), "%d%%", pt->cpu_pct);
+    ui_draw_text(FONT_HERO, 56, 174, ac1, b1);
+    snprintf(s1, sizeof(s1), "%dMHz • %d°C • %.4s", pt->cpu_mhz, app->sys.cpu_temp_c, app->sys.gov_mode);
+    ui_draw_text_clip(FONT_SMALL, 56, 214, 198, C_TEXT_SEC, s1);
+
+    ui_fill_glass(278, 138, 226, 102, 14, (Color){12, 16, 28, 225}, C_GLASS_RIM);
+    ui_draw_text(FONT_SMALL, 294, 150, C_TEXT_DIM, "MEMORY & GPU");
+    char b2[32], s2[48];
+    snprintf(b2, sizeof(b2), "%d%%", pt->ram_pct);
+    ui_draw_text(FONT_HERO, 294, 174, ac2, b2);
+    snprintf(s2, sizeof(s2), "%d/%dM • GPU %dMHz", pt->ram_used_mb, pt->ram_total_mb, pt->gpu_mhz);
+    ui_draw_text_clip(FONT_SMALL, 294, 214, 198, C_TEXT_SEC, s2);
+
+    ui_fill_glass(516, 138, 226, 102, 14, (Color){12, 16, 28, 225}, C_GLASS_RIM);
+    ui_draw_text(FONT_SMALL, 532, 150, C_TEXT_DIM, "FRAME PACING");
+    char b3[32], s3[48];
+    snprintf(b3, sizeof(b3), "%.1f FPS", pt->ui_fps > 1.0f ? pt->ui_fps : 60.0f);
+    ui_draw_text(FONT_HERO, 532, 174, C_GREEN, b3);
+    const char *cap_lbl = (app->settings.ui_fps_mode == 1) ? "Cap 30" : (app->settings.ui_fps_mode == 2 ? "Free" : "Cap 60");
+    snprintf(s3, sizeof(s3), "%.1fms • %s • HUD:%s", pt->frame_ms > 0.1f ? pt->frame_ms : 16.6f, cap_lbl, app->settings.show_fps ? "ON" : "OFF");
+    ui_draw_text_clip(FONT_SMALL, 532, 214, 198, C_TEXT_SEC, s3);
+
+    ui_fill_glass(754, 138, 230, 102, 14, (Color){12, 16, 28, 225}, C_GLASS_RIM);
+    ui_draw_text(FONT_SMALL, 770, 150, C_TEXT_DIM, "WI-FI & NETWORK");
+    char b4[32], s4[48];
+    if (app->sys.wifi_up) snprintf(b4, sizeof(b4), "%d%%", pt->wifi_sig_pct);
+    else snprintf(b4, sizeof(b4), "OFFLINE");
+    ui_draw_text(FONT_HERO, 770, 174, app->sys.wifi_up ? C_GREEN : C_TEXT_DIM, b4);
+    snprintf(s4, sizeof(s4), "Rx %.1f Tx %.1f KB/s", pt->net_rx_kbps, pt->net_tx_kbps);
+    ui_draw_text_clip(FONT_SMALL, 770, 214, 202, C_TEXT_SEC, s4);
+
+    /* Row 2 Left: 60-Sample CPU & RAM Real-Time Chart */
+    ui_fill_glass(40, 252, 464, 440, 16, (Color){10, 14, 24, 230}, C_GLASS_RIM);
+    ui_draw_text(FONT_MED, 58, 268, C_TEXT_PRI, "CPU USAGE & MEMORY CHART");
+    ui_draw_text(FONT_MONO, 358, 270, ac1, "■ CPU%");
+    ui_draw_text(FONT_MONO, 428, 270, ac2, "- RAM%");
+
+    int gx = 58, gy = 304, gw = 428, gh = 310;
+    for (int p = 0; p <= 4; p++) {
+        int ly = gy + (gh * p) / 4;
+        ui_draw_line(gx, ly, gx + gw, ly, (Color){255, 255, 255, 20});
+        char pct_l[8];
+        snprintf(pct_l, sizeof(pct_l), "%d%%", 100 - p * 25);
+        ui_draw_text(FONT_SMALL, gx + 4, ly + 2, C_TEXT_DIM, pct_l);
+    }
+    draw_chart_trace(gx, gy, gw, gh, pt->hist_cpu, pt->hist_head, 100.0f, ac1, true);
+    draw_chart_trace(gx, gy, gw, gh, pt->hist_ram, pt->hist_head, 100.0f, ac2, false);
+
+    float avg_c = 0.0f, peak_c = 0.0f;
+    for (int i = 0; i < PERF_HIST_LEN; i++) {
+        avg_c += pt->hist_cpu[i];
+        if (pt->hist_cpu[i] > peak_c) peak_c = pt->hist_cpu[i];
+    }
+    avg_c /= (float)PERF_HIST_LEN;
+    char c_foot[96];
+    snprintf(c_foot, sizeof(c_foot), "Avg %.1f%% • Peak %.0f%% • GPU %d%% • Swap %dMB",
+             avg_c, peak_c, pt->gpu_load_pct, pt->swap_used_mb);
+    ui_draw_text_clip(FONT_SMALL, 58, 634, 428, C_TEXT_SEC, c_foot);
+    ui_draw_text(FONT_SMALL, 58, 660, C_TEXT_DIM, "[X] Cycle CPU Performance / Ondemand");
+
+    /* Row 2 Right Top: FPS History Curve */
+    ui_fill_glass(516, 252, 468, 212, 16, (Color){10, 14, 24, 230}, C_GLASS_RIM);
+    ui_draw_text(FONT_MED, 534, 266, C_TEXT_PRI, "REAL-TIME FPS STABILITY");
+    const char *fps_c_s = (app->settings.ui_fps_mode == 1) ? "30 FPS CAP" : (app->settings.ui_fps_mode == 2 ? "UNLOCKED" : "60 FPS CAP");
+    ui_draw_text(FONT_MONO, 966 - ui_text_width(FONT_MONO, fps_c_s), 268, C_GREEN, fps_c_s);
+
+    int fx = 534, fy = 298, fw = 432, fh = 128;
+    ui_draw_line(fx, fy, fx + fw, fy, (Color){255, 255, 255, 20});
+    ui_draw_line(fx, fy + fh / 2, fx + fw, fy + fh / 2, (Color){255, 255, 255, 20});
+    ui_draw_line(fx, fy + fh, fx + fw, fy + fh, (Color){255, 255, 255, 28});
+    draw_chart_trace(fx, fy, fw, fh, pt->hist_fps, pt->hist_head, 70.0f, C_GREEN, true);
+    ui_draw_text(FONT_SMALL, 534, 436, C_TEXT_DIM, "[◀/▶] UI FPS Cap • [Y] Toggle Game FPS HUD");
+
+    /* Row 2 Right Bottom: Wi-Fi Signal Strength & Net Throughput Speed */
+    ui_fill_glass(516, 476, 468, 216, 16, (Color){10, 14, 24, 230}, C_GLASS_RIM);
+    ui_draw_text(FONT_MED, 534, 490, C_TEXT_PRI, "NETWORK SPEED & SIGNAL");
+    char net_pk[32];
+    snprintf(net_pk, sizeof(net_pk), "Peak %.0f KB/s", pt->net_peak_kbps);
+    ui_draw_text(FONT_MONO, 966 - ui_text_width(FONT_MONO, net_pk), 492, ac1, net_pk);
+
+    ui_fill_rrect(534, 520, 432, 10, 5, (Color){255, 255, 255, 20});
+    ui_fill_rrect(534, 520, (432 * pt->wifi_sig_pct) / 100, 10, 5, app->sys.wifi_up ? C_GREEN : C_TEXT_DIM);
+
+    int nx = 534, ny = 540, nw = 432, nh = 112;
+    ui_draw_line(nx, ny + nh, nx + nw, ny + nh, (Color){255, 255, 255, 24});
+    float peak_k = pt->net_peak_kbps > 10.0f ? pt->net_peak_kbps : 50.0f;
+    draw_chart_trace(nx, ny, nw, nh, pt->hist_rx, pt->hist_head, peak_k, ac1, true);
+    draw_chart_trace(nx, ny, nw, nh, pt->hist_tx, pt->hist_head, peak_k, C_GOLD, false);
+    char net_foot[96];
+    snprintf(net_foot, sizeof(net_foot), "%.16s (%ddBm) • Rx %.1f • Tx %.1f KB/s",
+             app->sys.wifi_ssid, pt->wifi_dbm, pt->net_rx_kbps, pt->net_tx_kbps);
+    ui_draw_text_clip(FONT_SMALL, 534, 662, 432, C_TEXT_SEC, net_foot);
+}
+
+static void render_sys_controls(AppState *app, Color ac1, Color ac2) {
+    bool foc_tune = (app->ctrl_focus == 0);
+    bool foc_btns = (app->ctrl_focus == 1);
+
+    /* Left Panel: Live Sticks + Scope + Sensitivity + Vibration */
+    ui_fill_glass(40, 138, 432, 554, 16, (Color){12, 16, 28, 225}, foc_tune ? ac1 : C_GLASS_RIM);
+    ui_draw_text(FONT_MED, 58, 152, C_TEXT_PRI, "STICKS, SENSITIVITY & HAPTICS");
+
+    /* Live Analog Stick Deadzone & Deflection Tester */
+    const int cx[2] = {152, 360};
+    const int cy = 224;
+    const float sx[2] = {app->stick_lx, app->stick_rx};
+    const float sy[2] = {app->stick_ly, app->stick_ry};
+    const char *slbl[2] = {"LEFT STICK", "RIGHT STICK"};
+    int dz_r = (46 * app->settings.deadzone_pct) / 100;
+    if (dz_r < 3) dz_r = 3;
+    for (int i = 0; i < 2; i++) {
+        ui_draw_circle(cx[i], cy, 46, (Color){24, 30, 48, 255});
+        ui_draw_circle(cx[i], cy, dz_r, (Color){ac1.r, ac1.g, ac1.b, 55});
+        int dx = (int)(sx[i] * 38.0f), dy = (int)(sy[i] * 38.0f);
+        ui_draw_line(cx[i], cy, cx[i] + dx, cy + dy, ac2);
+        ui_draw_circle(cx[i] + dx, cy + dy, 8, (fabsf(sx[i]) > 0.01f || fabsf(sy[i]) > 0.01f) ? ac1 : C_TEXT_PRI);
+        ui_draw_text(FONT_SMALL, cx[i] - ui_text_width(FONT_SMALL, slbl[i]) / 2, cy + 54, C_TEXT_DIM, slbl[i]);
+    }
+
+    const char *scope_name = (app->ctrl_scope_idx == 0)
+        ? "Universal (All Games)"
+        : app->lib.systems[app->ctrl_scope_idx - 1].fullname;
+    const char *rep_names[3] = {"Fast (55ms)", "Normal (90ms)", "Relaxed (140ms)"};
+    const char *t_lbl[5] = {
+        "Remap Target Scope",
+        "Vibration Intensity",
+        "Analog Deadzone",
+        "Stick Sensitivity",
+        "Button Repeat Speed"
+    };
+    char t_val[5][64];
+    snprintf(t_val[0], 64, "< %.18s >", scope_name);
+    snprintf(t_val[1], 64, "< %d%% >", app->settings.rumble_pct);
+    snprintf(t_val[2], 64, "< %d%% >", app->settings.deadzone_pct);
+    snprintf(t_val[3], 64, "< %d%% >", app->settings.stick_sens_pct);
+    snprintf(t_val[4], 64, "< %s >", rep_names[app->settings.btn_repeat_spd % 3]);
+
+    for (int i = 0; i < 5; i++) {
+        int ry = 304 + i * 66;
+        bool sel = (foc_tune && app->ctrl_tune_sel == i);
+        ui_fill_glass(56, ry, 400, 56, 11,
+                      sel ? (Color){ac1.r, ac1.g, ac1.b, 40} : (Color){18, 24, 38, 220},
+                      sel ? ac1 : C_GLASS_RIM);
+        ui_draw_text(FONT_SMALL, 70, ry + 10, C_TEXT_SEC, t_lbl[i]);
+        ui_draw_text_clip(FONT_MED, 70, ry + 30, 370, sel ? ac1 : C_TEXT_PRI, t_val[i]);
+    }
+    if (app->ctrl_scope_idx > 0) {
+        ui_draw_text_clip(FONT_SMALL, 58, 650, 396, app->scope_remap.overridden ? C_GREEN : C_TEXT_DIM,
+                          app->scope_remap.overridden ? "SYSTEM OVERRIDE ACTIVE [Y: Clear]" : "INHERITING UNIVERSAL [B: Edit Right]");
+    } else {
+        ui_draw_text_clip(FONT_SMALL, 58, 650, 396, C_TEXT_SEC, "[X] Test Vibration • [B] Edit Buttons ->");
+    }
+
+    /* Right Panel: 12-Button Remapping Matrix */
+    ui_fill_glass(484, 138, 500, 554, 16, (Color){12, 16, 28, 225}, foc_btns ? ac1 : C_GLASS_RIM);
+    char hdr_r[64];
+    snprintf(hdr_r, sizeof(hdr_r), "REMAP: %.24s", scope_name);
+    ui_draw_text_clip(FONT_MED, 502, 152, 464, C_TEXT_PRI, hdr_r);
+
+    const ButtonRemap *rm = (app->ctrl_scope_idx == 0) ? &app->uni_remap : &app->scope_remap;
+    static const int def_ids[REMAP_BTN_COUNT] = {1, 0, 2, 3, 4, 5, 6, 7, 12, 13, 14, 15};
+
+    for (int i = 0; i < REMAP_BTN_COUNT; i++) {
+        int col = i % 2, row = i / 2;
+        int bx = 502 + col * 236;
+        int by = 186 + row * 74;
+        bool sel = (foc_btns && app->ctrl_btn_sel == i);
+        bool custom = (rm->phys_btn[i] != def_ids[i]);
+        ui_fill_glass(bx, by, 226, 64, 11,
+                      sel ? (Color){ac1.r, ac1.g, ac1.b, 42} : (Color){18, 24, 38, 220},
+                      (app->ctrl_capturing && sel) ? C_GOLD : (sel ? ac1 : (custom ? ac2 : C_GLASS_RIM)));
+
+        ui_draw_text(FONT_SMALL, bx + 12, by + 10, custom ? ac2 : C_TEXT_SEC, sys_remap_btn_name(i));
+        const char *pval = (app->ctrl_capturing && sel) ? "PRESS PHYSICAL BTN..." : sys_phys_btn_name(rm->phys_btn[i]);
+        ui_draw_text_clip(FONT_MED, bx + 12, by + 33, 202,
+                          (app->ctrl_capturing && sel) ? C_GOLD : (sel ? ac1 : C_TEXT_PRI), pval);
+    }
+
+    const char *bfoot = app->ctrl_capturing
+        ? "Press any button on handheld to bind (D-Pad/FN safe)"
+        : "[A] Bind • [X] Flip A/B X/Y • [Y] Reset Scope";
+    ui_draw_text_clip(FONT_SMALL, 502, 650, 464, app->ctrl_capturing ? C_GOLD : C_TEXT_SEC, bfoot);
+}
+
 static void render_system(AppState *app, Color ac1, Color ac2) {
     ui_fill_glass(24, 78, 976, 632, 18, C_GLASS_BG, C_GLASS_RIM);
-    ui_draw_text(FONT_TITLE, 46, 96, C_TEXT_PRI, "R36 ULTRA X SYSTEM CONSOLE");
-    char idx_s[32];
-    snprintf(idx_s, sizeof(idx_s), "%d / %d SETTINGS", app->sys_sel + 1, SYS_SETTING_COUNT);
-    ui_draw_text(FONT_MONO, 978 - ui_text_width(FONT_MONO, idx_s), 100, ac1, idx_s);
+
+    /* Sub-tab Pills inside System Console */
+    const char *stabs[3] = {"1. Settings (33)", "2. Live Perf & Network", "3. Controls & Remap"};
+    int sx = 40;
+    for (int i = 0; i < 3; i++) {
+        int sw = 304;
+        bool sel = (app->sys_subtab == i);
+        ui_fill_glass(sx, 90, sw, 36, 10,
+                      sel ? (Color){ac1.r, ac1.g, ac1.b, 46} : (Color){12, 16, 28, 220},
+                      sel ? ac1 : C_GLASS_RIM);
+        int tw = ui_text_width(FONT_MONO, stabs[i]);
+        ui_draw_text(FONT_MONO, sx + (sw - tw) / 2, 101, sel ? C_TEXT_PRI : C_TEXT_SEC, stabs[i]);
+        sx += sw + 16;
+    }
+
+    if (app->sys_subtab == 1) { render_sys_monitor(app, ac1, ac2); return; }
+    if (app->sys_subtab == 2) { render_sys_controls(app, ac1, ac2); return; }
 
     static const char *cats[SYS_SETTING_COUNT] = {
         "NET", "NET", "NET",
-        "UI ", "UI ", "UI ", "UI ",
+        "DSP", "DSP", "DSP", "DSP", "DSP", "DSP",
         "AUD", "AUD", "AUD",
-        "PRF", "PRF", "PRF", "LIB",
+        "INP", "INP", "INP", "INP", "INP",
+        "FPS", "FPS", "FPS",
+        "GAM", "GAM", "GAM", "GAM",
+        "PRF", "PRF",
+        "LIB", "LIB", "LIB",
         "SYS", "SYS", "PWR", "PWR"
     };
     static const char *labels[SYS_SETTING_COUNT] = {
         "Wi-Fi Network Manager (Scan & Connect)",
         "SSH Remote Shell Access",
         "Sync Clock via Internet (NTP)",
-        "Display Backlight Brightness",
+        "Screen Backlight Brightness",
+        "Idle Screen Auto-Dim Timer (ES Saver)",
         "Ambient Obsidian Glow Level",
-        "Top Bar Clock Format",
-        "Startup Landing Screen",
+        "Top Bar Clock Display",
+        "Top Bar Battery Indicator",
+        "Startup Landing Tab",
         "Master Audio Volume (Safe RK817)",
         "Audio Output Route (Mute-Switch)",
         "Background Menu Music",
-        "CPU Governor & Clock Profile",
-        "Mali-G31 GPU Performance Mode",
-        "RetroArch 2D Sharp-Bilinear",
+        "Vibration / Rumble Intensity",
+        "Analog Stick Deadzone",
+        "Analog Stick Sensitivity",
+        "D-Pad & Button Tap/Repeat Speed",
+        "Universal & Per-Game Button Remap",
+        "UI & Frame Pacing Mode (FPS)",
+        "In-Game & OS FPS Counter HUD",
+        "Emulator Fast-Forward Speed Cap",
+        "Quick Mode (Auto-Save & Auto-Load)",
+        "Rewind (Instant Time-Back in Games)",
+        "Default Game Aspect Ratio",
+        "2D Scaling Filter & Shaders",
+        "CPU Governor Profile",
+        "Mali-G31 GPU Performance Lock",
+        "Game Library Sort Order",
+        "Default Library Layout Style",
         "Rescan Games, Ports & Media",
-        "Clear Movie Thumbnail Cache",
-        "Boot Launcher Mode (DLIIIV / ES)",
+        "Clear Thumbnail & Cover Cache",
+        "Switch Boot Launcher (DLIIIV / ES)",
         "Reboot Console",
         "Power Off Console"
     };
@@ -949,30 +1230,48 @@ static void render_system(AppState *app, Color ac1, Color ac2) {
     const char *start_names[5] = {"Home", "Library", "Ports", "Home", "Music"};
     int st_idx = (app->settings.startup_tab >= 0 && app->settings.startup_tab < 5) ? app->settings.startup_tab : 0;
     const char *glow_names[3] = {"Subtle", "Vivid", "Max"};
+    const char *rep_names[3] = {"Fast", "Normal", "Relaxed"};
+    const char *fps_names[3] = {"60 FPS Smooth", "30 FPS Saver", "Unlocked"};
+    const char *ff_names[4] = {"Unlimited", "2.0x Speed", "3.0x Speed", "4.0x Speed"};
+    const char *asp_names[4] = {"Core Auto", "4:3 Classic", "1024x768 Full", "Integer Crisp"};
+    const char *shd_names[3] = {"Sharp-Bilinear", "Smooth Bilinear", "Raw Pixels"};
 
     char vals[SYS_SETTING_COUNT][96];
-    if (app->sys.wifi_up) {
-        snprintf(vals[0], 96, "%s (%s)", app->sys.wifi_ssid, app->sys.wifi_ip[0] ? app->sys.wifi_ip : "Connected");
-    } else {
-        snprintf(vals[0], 96, "Offline - Press [A] to Scan");
-    }
+    if (app->sys.wifi_up) snprintf(vals[0], 96, "%s (%s)", app->sys.wifi_ssid, app->sys.wifi_ip[0] ? app->sys.wifi_ip : "OK");
+    else                  snprintf(vals[0], 96, "Offline - [A] Connect");
     snprintf(vals[1], 96, "%s", app->sys.ssh_active ? "ACTIVE (Port 22)" : "Disabled");
-    snprintf(vals[2], 96, "%s - Press [A] to Sync", app->sys.clock_str);
+    snprintf(vals[2], 96, "%s - [A] Sync", app->sys.clock_str);
     snprintf(vals[3], 96, "< %d%% >", app->sys.brightness_pct);
-    snprintf(vals[4], 96, "< %s >", glow_names[app->settings.glow_level % 3]);
-    snprintf(vals[5], 96, "< %s >", app->settings.clock_24h ? "24-Hour" : "12-Hour");
-    snprintf(vals[6], 96, "< %s >", start_names[st_idx]);
-    snprintf(vals[7], 96, "< %d%% >", app->sys.volume_pct);
-    snprintf(vals[8], 96, "< %s >", strcmp(app->sys.audio_path, "HP") == 0 ? "Headphones (HP)" : "Stereo SPK");
-    snprintf(vals[9], 96, "< %s >", app->settings.bg_music ? "Enabled" : "Off");
-    snprintf(vals[10], 96, "< %s >", app->sys.gov_mode);
-    snprintf(vals[11], 96, "< %s >", app->settings.gpu_perf ? "520 MHz Locked" : "Dynamic Scale");
-    snprintf(vals[12], 96, "< %s >", app->settings.ra_shader ? "Sharp-Bilinear ON" : "Raw Pixels");
-    snprintf(vals[13], 96, "%d Games • %d Audio • %d Films", app->lib.game_count, app->media.track_count, app->media.movie_count);
-    snprintf(vals[14], 96, "Press [A] to Free Cached Covers");
-    snprintf(vals[15], 96, "%s", app->sys.use_es ? "Legacy ES Next Boot" : "DLIIIV OS (Active)");
-    snprintf(vals[16], 96, "Restart dArkOS Kernel");
-    snprintf(vals[17], 96, "Safe Sync & Halt");
+    if (app->settings.dim_timer_min > 0) snprintf(vals[4], 96, "< %d min >", app->settings.dim_timer_min);
+    else snprintf(vals[4], 96, "< Off >");
+    snprintf(vals[5], 96, "< %s >", glow_names[app->settings.glow_level % 3]);
+    snprintf(vals[6], 96, "< %s >", !app->settings.show_clock ? "Hidden" : (app->settings.clock_24h ? "Show 24h" : "Show 12h"));
+    snprintf(vals[7], 96, "< %s >", app->settings.show_battery ? "Shown" : "Hidden");
+    snprintf(vals[8], 96, "< %s >", start_names[st_idx]);
+    snprintf(vals[9], 96, "< %d%% >", app->sys.volume_pct);
+    snprintf(vals[10], 96, "< %s >", strcmp(app->sys.audio_path, "HP") == 0 ? "Headphones" : "Stereo SPK");
+    snprintf(vals[11], 96, "< %s >", app->settings.bg_music ? "Enabled" : "Off");
+    snprintf(vals[12], 96, "< %d%% >", app->settings.rumble_pct);
+    snprintf(vals[13], 96, "< %d%% >", app->settings.deadzone_pct);
+    snprintf(vals[14], 96, "< %d%% >", app->settings.stick_sens_pct);
+    snprintf(vals[15], 96, "< %s >", rep_names[app->settings.btn_repeat_spd % 3]);
+    snprintf(vals[16], 96, "Press [A] Open Mapper");
+    snprintf(vals[17], 96, "< %s >", fps_names[app->settings.ui_fps_mode % 3]);
+    snprintf(vals[18], 96, "< %s >", app->settings.show_fps ? "Show HUD" : "Off");
+    snprintf(vals[19], 96, "< %s >", ff_names[app->settings.ff_speed % 4]);
+    snprintf(vals[20], 96, "< %s >", app->settings.quick_mode ? "ON (Auto Save/Load)" : "Off");
+    snprintf(vals[21], 96, "< %s >", app->settings.rewind_enabled ? "Enabled" : "Off");
+    snprintf(vals[22], 96, "< %s >", asp_names[app->settings.aspect_mode % 4]);
+    snprintf(vals[23], 96, "< %s >", shd_names[app->settings.shader_mode % 3]);
+    snprintf(vals[24], 96, "< %s >", app->sys.gov_mode);
+    snprintf(vals[25], 96, "< %s >", app->settings.gpu_perf ? "520 MHz Locked" : "Dynamic");
+    snprintf(vals[26], 96, "< %s >", app->settings.sort_fav_first ? "Favorites First" : "A-Z Alpha");
+    snprintf(vals[27], 96, "< %s >", app->settings.default_grid ? "Boxart Grid" : "Detailed List");
+    snprintf(vals[28], 96, "%d Games • %d Audio", app->lib.game_count, app->media.track_count);
+    snprintf(vals[29], 96, "[A] Clear Caches");
+    snprintf(vals[30], 96, "%s", app->sys.use_es ? "Legacy ES Next" : "DLIIIV OS");
+    snprintf(vals[31], 96, "Restart Console");
+    snprintf(vals[32], 96, "Safe Shutdown");
 
     int vis = 8, row_h = 68;
     float tscroll = 0.0f;
@@ -988,7 +1287,7 @@ static void render_system(AppState *app, Color ac1, Color ac2) {
         int y = 144 + i * row_h - (int)app->sys_scroll;
         if (y + row_h < 135 || y > 700) continue;
         bool sel = (app->sys_sel == i);
-        Color cat_col = (i < 3) ? ac1 : ((i >= 16) ? C_GOLD : (i >= 10 && i <= 12 ? ac2 : C_TEXT_DIM));
+        Color cat_col = (i < 3) ? ac1 : ((i >= 31) ? C_GOLD : (i >= 12 && i <= 25 ? ac2 : C_TEXT_DIM));
         ui_fill_glass(46, y, 932, 56, 12,
                       sel ? (Color){ac1.r, ac1.g, ac1.b, 38} : (Color){12, 16, 28, 210},
                       sel ? ac1 : C_GLASS_RIM);
@@ -1002,7 +1301,7 @@ static void render_system(AppState *app, Color ac1, Color ac2) {
         ui_draw_text_clip(FONT_MED, 62 + cw + 14, y + 19, max_lbl, sel ? C_TEXT_PRI : C_TEXT_SEC, labels[i]);
 
         Color vc = (i == 0 && app->sys.wifi_up) || (i == 1 && app->sys.ssh_active) ? C_GREEN
-                   : ((i >= 16) ? C_GOLD : (sel ? ac1 : C_TEXT_PRI));
+                   : ((i >= 31) ? C_GOLD : (sel ? ac1 : C_TEXT_PRI));
         ui_draw_text(FONT_MONO, 956 - vw, y + 20, vc, vals[i]);
     }
     ui_clear_clip();

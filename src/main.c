@@ -48,7 +48,46 @@ static void launch_selected_game(AppState *app, int game_idx) {
 }
 
 void ui_handle_input(AppState *app, const bool held[24], const bool pressed[24], float lx, float ly, float rx, float ry) {
-    (void)lx; (void)ly; (void)rx; (void)ry;
+    app->stick_lx = lx;
+    app->stick_ly = ly;
+    app->stick_rx = rx;
+    app->stick_ry = ry;
+
+    /* Button Capture Mode inside Controls Remapper intercepts next raw physical button */
+    if (app->ctrl_capturing) {
+        int raw_b = ui_poll_captured_btn();
+        if (raw_b >= 0) {
+            app->ctrl_capturing = false;
+            ButtonRemap *rm = (app->ctrl_scope_idx == 0) ? &app->uni_remap : &app->scope_remap;
+            int idx = app->ctrl_btn_sel;
+            if (idx >= 0 && idx < REMAP_BTN_COUNT) {
+                int prev_phys = rm->phys_btn[idx];
+                /* Swap cleanly if another action already uses raw_b so no button goes missing */
+                for (int k = 0; k < REMAP_BTN_COUNT; k++) {
+                    if (k != idx && rm->phys_btn[k] == raw_b) {
+                        rm->phys_btn[k] = prev_phys;
+                    }
+                }
+                rm->phys_btn[idx] = raw_b;
+                const char *sid = (app->ctrl_scope_idx > 0 && app->ctrl_scope_idx <= app->lib.sys_count)
+                    ? app->lib.systems[app->ctrl_scope_idx - 1].id : NULL;
+                rm->overridden = (sid != NULL);
+                sys_save_remap(sid, rm, &app->settings);
+                if (!sid) {
+                    ui_set_input_tuning(app->settings.deadzone_pct, app->settings.stick_sens_pct,
+                                        app->settings.btn_repeat_spd, app->uni_remap.phys_btn);
+                }
+                ui_rumble_pulse(app->settings.rumble_pct, 80);
+                char tb[64];
+                snprintf(tb, sizeof(tb), "Bound %s -> %s", sys_remap_btn_name(idx), sys_phys_btn_name(raw_b));
+                ui_set_toast(app, tb, 1600);
+            }
+        } else if (pressed[ACT_B]) {
+            ui_cancel_btn_capture();
+            app->ctrl_capturing = false;
+        }
+        return;
+    }
 
     /* Hardware RGB Quick Hotkeys inside DLIIIV OS too */
     if (held[ACT_FN] && pressed[ACT_L3]) {
@@ -66,7 +105,7 @@ void ui_handle_input(AppState *app, const bool held[24], const bool pressed[24],
         return;
     }
     if (app->tool_mode && ((held[ACT_FN] && pressed[ACT_START]) ||
-        (pressed[ACT_B] && app->tab != TAB_LIBRARY && app->tab != TAB_MUSIC))) {
+        (pressed[ACT_B] && app->tab != TAB_LIBRARY && app->tab != TAB_MUSIC && !(app->tab == TAB_SYSTEM && app->sys_subtab == 2)))) {
         g_quit = 1;
         return;
     }
@@ -443,6 +482,124 @@ void ui_handle_input(AppState *app, const bool held[24], const bool pressed[24],
         }
 
         case TAB_SYSTEM: {
+            if (pressed[ACT_L2]) { app->sys_subtab = (app->sys_subtab + 2) % 3; break; }
+            if (pressed[ACT_R2]) { app->sys_subtab = (app->sys_subtab + 1) % 3; break; }
+
+            if (app->sys_subtab == 1) {
+                /* Sub-Tab 1: Live Performance & Network Monitor */
+                int dir = pressed[ACT_RIGHT] ? 1 : (pressed[ACT_LEFT] ? -1 : 0);
+                if (dir != 0) {
+                    app->settings.ui_fps_mode = (app->settings.ui_fps_mode + (dir < 0 ? 2 : 1)) % 3;
+                    sys_save_settings(&app->settings);
+                    sys_sync_retroarch(&app->settings, &app->uni_remap);
+                }
+                if (pressed[ACT_X]) {
+                    const char *ng = (strcmp(app->sys.gov_mode, "performance") == 0) ? "ondemand" : "performance";
+                    sys_set_governor(ng, &app->sys);
+                    ui_set_toast(app, app->sys.gov_mode, 1400);
+                }
+                if (pressed[ACT_Y]) {
+                    app->settings.show_fps = !app->settings.show_fps;
+                    sys_save_settings(&app->settings);
+                    sys_sync_retroarch(&app->settings, &app->uni_remap);
+                    ui_set_toast(app, app->settings.show_fps ? "FPS Overlay ON" : "FPS Overlay OFF", 1400);
+                }
+                break;
+            }
+
+            if (app->sys_subtab == 2) {
+                /* Sub-Tab 2: Controls, Sensitivity, Vibration & Universal / Per-System Button Remap */
+                if (pressed[ACT_B]) {
+                    app->ctrl_focus = app->ctrl_focus ? 0 : 1;
+                    break;
+                }
+                if (app->ctrl_focus == 0) {
+                    if (pressed[ACT_UP])   app->ctrl_tune_sel = clampi(app->ctrl_tune_sel - 1, 0, 4);
+                    if (pressed[ACT_DOWN]) app->ctrl_tune_sel = clampi(app->ctrl_tune_sel + 1, 0, 4);
+                    if (pressed[ACT_A]) { app->ctrl_focus = 1; break; }
+                    if (pressed[ACT_X]) {
+                        ui_rumble_pulse(app->settings.rumble_pct > 0 ? app->settings.rumble_pct : 80, 180);
+                        ui_set_toast(app, "Vibration Test Pulse", 1100);
+                        break;
+                    }
+                    int dir = pressed[ACT_RIGHT] ? 1 : (pressed[ACT_LEFT] ? -1 : 0);
+                    if (dir != 0) {
+                        if (app->ctrl_tune_sel == 0) {
+                            int max_sc = app->lib.sys_count;
+                            app->ctrl_scope_idx = (app->ctrl_scope_idx + (dir < 0 ? max_sc : 1)) % (max_sc + 1);
+                            if (app->ctrl_scope_idx > 0) {
+                                sys_load_remap(app->lib.systems[app->ctrl_scope_idx - 1].id, &app->scope_remap);
+                            }
+                        } else if (app->ctrl_tune_sel == 1) {
+                            app->settings.rumble_pct = clampi(app->settings.rumble_pct + dir * 25, 0, 100);
+                            sys_save_settings(&app->settings);
+                            sys_sync_retroarch(&app->settings, &app->uni_remap);
+                            ui_rumble_pulse(app->settings.rumble_pct, 120);
+                        } else if (app->ctrl_tune_sel == 2) {
+                            app->settings.deadzone_pct = clampi(app->settings.deadzone_pct + dir * 5, 5, 45);
+                            sys_save_settings(&app->settings);
+                            sys_sync_retroarch(&app->settings, &app->uni_remap);
+                            ui_set_input_tuning(app->settings.deadzone_pct, app->settings.stick_sens_pct,
+                                                app->settings.btn_repeat_spd, app->uni_remap.phys_btn);
+                        } else if (app->ctrl_tune_sel == 3) {
+                            app->settings.stick_sens_pct = clampi(app->settings.stick_sens_pct + dir * 10, 50, 200);
+                            sys_save_settings(&app->settings);
+                            sys_sync_retroarch(&app->settings, &app->uni_remap);
+                            ui_set_input_tuning(app->settings.deadzone_pct, app->settings.stick_sens_pct,
+                                                app->settings.btn_repeat_spd, app->uni_remap.phys_btn);
+                        } else if (app->ctrl_tune_sel == 4) {
+                            app->settings.btn_repeat_spd = (app->settings.btn_repeat_spd + (dir < 0 ? 2 : 1)) % 3;
+                            sys_save_settings(&app->settings);
+                            ui_set_input_tuning(app->settings.deadzone_pct, app->settings.stick_sens_pct,
+                                                app->settings.btn_repeat_spd, app->uni_remap.phys_btn);
+                        }
+                    }
+                    if (pressed[ACT_Y] && app->ctrl_scope_idx > 0) {
+                        sys_clear_system_remap(app->lib.systems[app->ctrl_scope_idx - 1].id);
+                        sys_load_remap(app->lib.systems[app->ctrl_scope_idx - 1].id, &app->scope_remap);
+                        ui_set_toast(app, "Cleared System Override (Using Universal)", 1600);
+                    }
+                } else {
+                    if (pressed[ACT_LEFT])  app->ctrl_btn_sel = clampi(app->ctrl_btn_sel - 1, 0, REMAP_BTN_COUNT - 1);
+                    if (pressed[ACT_RIGHT]) app->ctrl_btn_sel = clampi(app->ctrl_btn_sel + 1, 0, REMAP_BTN_COUNT - 1);
+                    if (pressed[ACT_UP])    app->ctrl_btn_sel = clampi(app->ctrl_btn_sel - 2, 0, REMAP_BTN_COUNT - 1);
+                    if (pressed[ACT_DOWN])  app->ctrl_btn_sel = clampi(app->ctrl_btn_sel + 2, 0, REMAP_BTN_COUNT - 1);
+                    if (pressed[ACT_A]) {
+                        app->ctrl_capturing = true;
+                        ui_start_btn_capture();
+                    } else if (pressed[ACT_X]) {
+                        /* Quick Swap A<->B and X<->Y (Nintendo <-> Xbox layout) */
+                        ButtonRemap *rm = (app->ctrl_scope_idx == 0) ? &app->uni_remap : &app->scope_remap;
+                        int t0 = rm->phys_btn[0]; rm->phys_btn[0] = rm->phys_btn[1]; rm->phys_btn[1] = t0;
+                        int t2 = rm->phys_btn[2]; rm->phys_btn[2] = rm->phys_btn[3]; rm->phys_btn[3] = t2;
+                        const char *sid = (app->ctrl_scope_idx > 0 && app->ctrl_scope_idx <= app->lib.sys_count)
+                            ? app->lib.systems[app->ctrl_scope_idx - 1].id : NULL;
+                        rm->overridden = (sid != NULL);
+                        sys_save_remap(sid, rm, &app->settings);
+                        if (!sid) {
+                            ui_set_input_tuning(app->settings.deadzone_pct, app->settings.stick_sens_pct,
+                                                app->settings.btn_repeat_spd, app->uni_remap.phys_btn);
+                        }
+                        ui_rumble_pulse(app->settings.rumble_pct, 90);
+                        ui_set_toast(app, "Swapped A/B & X/Y Layout", 1500);
+                    } else if (pressed[ACT_Y]) {
+                        if (app->ctrl_scope_idx == 0) {
+                            sys_remap_default(&app->uni_remap);
+                            sys_save_remap(NULL, &app->uni_remap, &app->settings);
+                            ui_set_input_tuning(app->settings.deadzone_pct, app->settings.stick_sens_pct,
+                                                app->settings.btn_repeat_spd, app->uni_remap.phys_btn);
+                            ui_set_toast(app, "Universal Controls Reset to Default", 1600);
+                        } else {
+                            sys_clear_system_remap(app->lib.systems[app->ctrl_scope_idx - 1].id);
+                            sys_load_remap(app->lib.systems[app->ctrl_scope_idx - 1].id, &app->scope_remap);
+                            ui_set_toast(app, "Reset to Universal Remap", 1600);
+                        }
+                    }
+                }
+                break;
+            }
+
+            /* Sub-Tab 0: 33 Categorized Settings */
             if (pressed[ACT_UP])   app->sys_sel = clampi(app->sys_sel - 1, 0, SYS_SETTING_COUNT - 1);
             if (pressed[ACT_DOWN]) app->sys_sel = clampi(app->sys_sel + 1, 0, SYS_SETTING_COUNT - 1);
             if (pressed[ACT_X]) {
@@ -450,6 +607,7 @@ void ui_handle_input(AppState *app, const bool held[24], const bool pressed[24],
                 ui_set_toast(app, "Hardware Telemetry Refreshed", 1400);
             }
             int dir = pressed[ACT_RIGHT] ? 1 : (pressed[ACT_LEFT] ? -1 : 0);
+            bool chg = (dir != 0 || pressed[ACT_A]);
             int s = app->sys_sel;
             if (s == 0 && pressed[ACT_A]) {
                 ui_draw_busy_overlay("SCANNING WI-FI", "Searching rk915 2.4GHz networks...");
@@ -457,7 +615,7 @@ void ui_handle_input(AppState *app, const bool held[24], const bool pressed[24],
                 app->wifi_sel = 0;
                 app->wifi_scroll = 0.0f;
                 app->wifi_modal = 1;
-            } else if (s == 1 && (dir != 0 || pressed[ACT_A])) {
+            } else if (s == 1 && chg) {
                 app->settings.ssh_enabled = !app->sys.ssh_active;
                 sys_set_ssh(app->settings.ssh_enabled, &app->sys);
                 sys_save_settings(&app->settings);
@@ -467,64 +625,139 @@ void ui_handle_input(AppState *app, const bool held[24], const bool pressed[24],
                 ui_draw_busy_overlay("SYNCING SYSTEM CLOCK", "Contacting NTP servers...");
                 sys_sync_time_ntp(&app->sys, msg, sizeof(msg));
                 ui_set_toast(app, msg, 1800);
-            } else if (s == 3 && (dir != 0 || pressed[ACT_A])) {
+            } else if (s == 3 && chg) {
                 sys_set_brightness(app->sys.brightness_pct + (dir ? dir * 10 : 10), &app->sys);
-            } else if (s == 4 && (dir != 0 || pressed[ACT_A])) {
+            } else if (s == 4 && chg) {
+                static const int dims[4] = {0, 2, 5, 10};
+                int di = 0;
+                for (int k = 0; k < 4; k++) if (dims[k] == app->settings.dim_timer_min) { di = k; break; }
+                di = (di + (dir < 0 ? 3 : 1)) % 4;
+                app->settings.dim_timer_min = dims[di];
+                sys_save_settings(&app->settings);
+            } else if (s == 5 && chg) {
                 app->settings.glow_level = (app->settings.glow_level + (dir < 0 ? 2 : 1)) % 3;
                 ui_set_glow_level(app->settings.glow_level);
                 sys_save_settings(&app->settings);
-            } else if (s == 5 && (dir != 0 || pressed[ACT_A])) {
-                app->settings.clock_24h = !app->settings.clock_24h;
+            } else if (s == 6 && chg) {
+                int cstate = !app->settings.show_clock ? 2 : (app->settings.clock_24h ? 0 : 1);
+                cstate = (cstate + (dir < 0 ? 2 : 1)) % 3;
+                app->settings.show_clock = (cstate != 2);
+                app->settings.clock_24h = (cstate == 0);
                 app->sys.clock_24h = app->settings.clock_24h;
                 sys_refresh_status(&app->sys, false);
                 sys_save_settings(&app->settings);
-            } else if (s == 6 && (dir != 0 || pressed[ACT_A])) {
+            } else if (s == 7 && chg) {
+                app->settings.show_battery = !app->settings.show_battery;
+                sys_save_settings(&app->settings);
+            } else if (s == 8 && chg) {
                 static const int tabs_ring[4] = {TAB_HOME, TAB_LIBRARY, TAB_PORTS, TAB_MUSIC};
                 int idx = 0;
                 for (int k = 0; k < 4; k++) if (tabs_ring[k] == app->settings.startup_tab) { idx = k; break; }
                 idx = (idx + (dir < 0 ? 3 : 1)) % 4;
                 app->settings.startup_tab = tabs_ring[idx];
                 sys_save_settings(&app->settings);
-            } else if (s == 7 && (dir != 0 || pressed[ACT_A])) {
+            } else if (s == 9 && chg) {
                 sys_set_volume(app->sys.volume_pct + (dir ? dir * 5 : 5), &app->sys);
-            } else if (s == 8 && (dir != 0 || pressed[ACT_A])) {
+            } else if (s == 10 && chg) {
                 sys_toggle_audio_path(&app->sys);
                 ui_set_toast(app, "Audio Route Updated Safely", 1400);
-            } else if (s == 9 && (dir != 0 || pressed[ACT_A])) {
+            } else if (s == 11 && chg) {
                 app->settings.bg_music = !app->settings.bg_music;
                 app->media.bg_mode = app->settings.bg_music;
                 sys_save_settings(&app->settings);
-            } else if (s == 10 && (dir != 0 || pressed[ACT_A])) {
+            } else if (s == 12 && chg) {
+                app->settings.rumble_pct = clampi(app->settings.rumble_pct + (dir ? dir * 25 : 25), 0, 100);
+                sys_save_settings(&app->settings);
+                sys_sync_retroarch(&app->settings, &app->uni_remap);
+                ui_rumble_pulse(app->settings.rumble_pct, 120);
+            } else if (s == 13 && chg) {
+                app->settings.deadzone_pct = clampi(app->settings.deadzone_pct + (dir ? dir * 5 : 5), 5, 45);
+                sys_save_settings(&app->settings);
+                sys_sync_retroarch(&app->settings, &app->uni_remap);
+                ui_set_input_tuning(app->settings.deadzone_pct, app->settings.stick_sens_pct,
+                                    app->settings.btn_repeat_spd, app->uni_remap.phys_btn);
+            } else if (s == 14 && chg) {
+                app->settings.stick_sens_pct = clampi(app->settings.stick_sens_pct + (dir ? dir * 10 : 10), 50, 200);
+                sys_save_settings(&app->settings);
+                sys_sync_retroarch(&app->settings, &app->uni_remap);
+                ui_set_input_tuning(app->settings.deadzone_pct, app->settings.stick_sens_pct,
+                                    app->settings.btn_repeat_spd, app->uni_remap.phys_btn);
+            } else if (s == 15 && chg) {
+                app->settings.btn_repeat_spd = (app->settings.btn_repeat_spd + (dir < 0 ? 2 : 1)) % 3;
+                sys_save_settings(&app->settings);
+                ui_set_input_tuning(app->settings.deadzone_pct, app->settings.stick_sens_pct,
+                                    app->settings.btn_repeat_spd, app->uni_remap.phys_btn);
+            } else if (s == 16 && pressed[ACT_A]) {
+                app->sys_subtab = 2;
+                app->ctrl_focus = 1;
+            } else if (s == 17 && chg) {
+                app->settings.ui_fps_mode = (app->settings.ui_fps_mode + (dir < 0 ? 2 : 1)) % 3;
+                sys_save_settings(&app->settings);
+                sys_sync_retroarch(&app->settings, &app->uni_remap);
+            } else if (s == 18 && chg) {
+                app->settings.show_fps = !app->settings.show_fps;
+                sys_save_settings(&app->settings);
+                sys_sync_retroarch(&app->settings, &app->uni_remap);
+            } else if (s == 19 && chg) {
+                app->settings.ff_speed = (app->settings.ff_speed + (dir < 0 ? 3 : 1)) % 4;
+                sys_save_settings(&app->settings);
+                sys_sync_retroarch(&app->settings, &app->uni_remap);
+            } else if (s == 20 && chg) {
+                app->settings.quick_mode = !app->settings.quick_mode;
+                sys_save_settings(&app->settings);
+                sys_sync_retroarch(&app->settings, &app->uni_remap);
+                ui_set_toast(app, app->settings.quick_mode ? "Quick Mode ON (Auto Save & Load)" : "Quick Mode OFF", 1600);
+            } else if (s == 21 && chg) {
+                app->settings.rewind_enabled = !app->settings.rewind_enabled;
+                sys_save_settings(&app->settings);
+                sys_sync_retroarch(&app->settings, &app->uni_remap);
+            } else if (s == 22 && chg) {
+                app->settings.aspect_mode = (app->settings.aspect_mode + (dir < 0 ? 3 : 1)) % 4;
+                sys_save_settings(&app->settings);
+                sys_sync_retroarch(&app->settings, &app->uni_remap);
+            } else if (s == 23 && chg) {
+                app->settings.shader_mode = (app->settings.shader_mode + (dir < 0 ? 2 : 1)) % 3;
+                app->settings.ra_shader = (app->settings.shader_mode == 0);
+                sys_save_settings(&app->settings);
+                sys_sync_retroarch(&app->settings, &app->uni_remap);
+            } else if (s == 24 && chg) {
                 static const char *govs[3] = {"performance", "ondemand", "powersave"};
                 int idx = 0;
                 for (int k = 0; k < 3; k++) if (strcmp(app->sys.gov_mode, govs[k]) == 0) { idx = k; break; }
                 idx = (idx + (dir < 0 ? 2 : 1)) % 3;
                 sys_set_governor(govs[idx], &app->sys);
                 ui_set_toast(app, app->sys.gov_mode, 1400);
-            } else if (s == 11 && (dir != 0 || pressed[ACT_A])) {
+            } else if (s == 25 && chg) {
                 app->settings.gpu_perf = !app->settings.gpu_perf;
                 sys_set_gpu_perf(app->settings.gpu_perf, &app->sys);
                 sys_save_settings(&app->settings);
-            } else if (s == 12 && (dir != 0 || pressed[ACT_A])) {
-                app->settings.ra_shader = !app->settings.ra_shader;
-                sys_set_ra_shader(app->settings.ra_shader);
+            } else if (s == 26 && chg) {
+                app->settings.sort_fav_first = !app->settings.sort_fav_first;
+                app->lib.sort_fav_first = app->settings.sort_fav_first;
                 sys_save_settings(&app->settings);
-                ui_set_toast(app, app->settings.ra_shader ? "2D Sharp-Bilinear Enabled" : "Raw Pixels Enabled", 1500);
-            } else if (s == 13 && pressed[ACT_A]) {
+                lib_scan_all(&app->lib);
+                if (app->ctrl_scope_idx > app->lib.sys_count) app->ctrl_scope_idx = 0;
+                ui_set_toast(app, app->settings.sort_fav_first ? "Sorted: Favorites First" : "Sorted: Alphabetical", 1500);
+            } else if (s == 27 && chg) {
+                app->settings.default_grid = !app->settings.default_grid;
+                app->lib_grid_mode = app->settings.default_grid;
+                sys_save_settings(&app->settings);
+            } else if (s == 28 && pressed[ACT_A]) {
                 ui_draw_busy_overlay("RESCANNING CONSOLE...", "Scanning ROMs, Ports, Music & Movies");
                 lib_scan_all(&app->lib);
                 media_scan(&app->media);
+                if (app->ctrl_scope_idx > app->lib.sys_count) app->ctrl_scope_idx = 0;
                 ui_set_toast(app, "All Libraries & Media Rescanned", 1800);
-            } else if (s == 14 && pressed[ACT_A]) {
+            } else if (s == 29 && pressed[ACT_A]) {
                 sys_clear_thumb_cache();
                 ui_set_toast(app, "Thumbnail Cache Cleared", 1500);
-            } else if (s == 15 && pressed[ACT_A]) {
+            } else if (s == 30 && pressed[ACT_A]) {
                 app->confirm_modal = true;
                 app->confirm_action = 1;
-            } else if (s == 16 && pressed[ACT_A]) {
+            } else if (s == 31 && pressed[ACT_A]) {
                 app->confirm_modal = true;
                 app->confirm_action = 2;
-            } else if (s == 17 && pressed[ACT_A]) {
+            } else if (s == 32 && pressed[ACT_A]) {
                 app->confirm_modal = true;
                 app->confirm_action = 3;
             }
@@ -543,10 +776,12 @@ int main(int argc, char **argv) {
     if (!app) return 1;
 
     sys_load_settings(&app->settings);
+    sys_load_remap(NULL, &app->uni_remap);
+    sys_remap_default(&app->scope_remap);
     app->tab = (AppTab)app->settings.startup_tab;
     if (app->tab < 0 || app->tab >= TAB_COUNT) app->tab = TAB_HOME;
     app->sys.clock_24h = app->settings.clock_24h;
-    app->lib_grid_mode = true;
+    app->lib_grid_mode = app->settings.default_grid;
     app->rgb_sync_rings = true;
     app->media.bg_mode = app->settings.bg_music;
 
@@ -571,10 +806,13 @@ int main(int argc, char **argv) {
         return 1;
     }
     ui_set_glow_level(app->settings.glow_level);
+    ui_set_input_tuning(app->settings.deadzone_pct, app->settings.stick_sens_pct,
+                        app->settings.btn_repeat_spd, app->uni_remap.phys_btn);
 
     ui_draw_splash("Loading Console Libraries & Media...");
     sys_refresh_status(&app->sys, true);
     lib_init(&app->lib);
+    app->lib.sort_fav_first = app->settings.sort_fav_first;
     lib_scan_all(&app->lib);
     media_init(&app->media);
     media_scan(&app->media);
@@ -582,6 +820,7 @@ int main(int argc, char **argv) {
     bool held[24] = {0}, pressed[24] = {0};
     uint32_t last_t = ui_ticks();
     uint32_t last_hw = last_t;
+    app->last_input_ms = last_t;
     double last_rgb_tx = 0.0;
 
     while (!g_quit) {
@@ -597,15 +836,31 @@ int main(int argc, char **argv) {
         ui_poll_inputs(held, pressed, &lx, &ly, &rx, &ry, &quit_req);
         if (quit_req) break;
 
+        bool any_act = (fabsf(lx) > 0.1f || fabsf(ly) > 0.1f || fabsf(rx) > 0.1f || fabsf(ry) > 0.1f);
+        for (int i = 0; i < 20 && !any_act; i++) if (pressed[i] || held[i]) any_act = true;
+        if (any_act) {
+            app->last_input_ms = now;
+            if (app->screen_dimmed) {
+                app->screen_dimmed = false;
+                sys_set_brightness_raw_temp(app->sys.brightness_pct);
+            }
+        } else if (app->settings.dim_timer_min > 0 && !app->screen_dimmed) {
+            uint32_t idle_ms = (uint32_t)app->settings.dim_timer_min * 60000u;
+            if (now - app->last_input_ms >= idle_ms) {
+                app->screen_dimmed = true;
+                sys_set_brightness_raw_temp(12);
+            }
+        }
+
         ui_handle_input(app, held, pressed, lx, ly, rx, ry);
 
         if (app->media.playing) {
-            /* Keep playing inside Music tab, or anywhere while bg_mode is active */
             if (app->tab == TAB_MUSIC || app->media.bg_mode) {
                 media_tick(&app->media, dt);
             }
         }
 
+        sys_perf_sample(&app->perf, &app->sys, dt);
         if (now - last_hw > 1000) {
             sys_refresh_status(&app->sys, false);
             last_hw = now;
@@ -628,8 +883,9 @@ int main(int argc, char **argv) {
 
         ui_render_app(app);
 
+        uint32_t target_ms = (app->settings.ui_fps_mode == 1) ? 33u : (app->settings.ui_fps_mode == 2 ? 1u : 16u);
         uint32_t spent = ui_ticks() - now;
-        if (spent < 16) ui_sleep_ms(16 - spent);
+        if (spent < target_ms) ui_sleep_ms(target_ms - spent);
     }
 
     media_shutdown(&app->media);

@@ -9,6 +9,7 @@
 #ifndef _WIN32
 #include <unistd.h>
 #include <fcntl.h>
+#include <dirent.h>
 #include <sys/stat.h>
 #endif
 
@@ -32,12 +33,29 @@ static void shell_quote_single(const char *src, char *dst, size_t cap) {
 void sys_load_settings(AppSettings *st) {
     memset(st, 0, sizeof(*st));
     st->clock_24h = true;
+    st->show_clock = true;
+    st->show_battery = true;
     st->startup_tab = 0;
     st->glow_level = 1;
+    st->sort_fav_first = false;
+    st->default_grid = true;
+    st->dim_timer_min = 0;
     st->ra_shader = true;
+    st->shader_mode = 0;
     st->gpu_perf = true;
     st->ssh_enabled = false;
     st->bg_music = true;
+    st->ui_fps_mode = 0;
+    st->show_fps = false;
+    st->ff_speed = 0;
+    st->quick_mode = false;
+    st->rewind_enabled = false;
+    st->aspect_mode = 0;
+    st->rumble_pct = 80;
+    st->deadzone_pct = 20;
+    st->stick_sens_pct = 100;
+    st->btn_repeat_spd = 1;
+    st->ui_haptics = true;
 
 #ifndef _WIN32
     char path[256];
@@ -52,16 +70,40 @@ void sys_load_settings(AppSettings *st) {
         char *k = line, *v = eq + 1;
         char *nl = strpbrk(v, "\r\n");
         if (nl) *nl = '\0';
-        if (strcmp(k, "clock_24h") == 0)   st->clock_24h = (atoi(v) != 0);
-        if (strcmp(k, "startup_tab") == 0) st->startup_tab = atoi(v);
-        if (strcmp(k, "glow_level") == 0)  st->glow_level = atoi(v);
-        if (strcmp(k, "ra_shader") == 0)   st->ra_shader = (atoi(v) != 0);
-        if (strcmp(k, "gpu_perf") == 0)    st->gpu_perf = (atoi(v) != 0);
-        if (strcmp(k, "ssh_enabled") == 0) st->ssh_enabled = (atoi(v) != 0);
-        if (strcmp(k, "bg_music") == 0)    st->bg_music = (atoi(v) != 0);
+        int iv = atoi(v);
+        if (strcmp(k, "clock_24h") == 0)      st->clock_24h = (iv != 0);
+        if (strcmp(k, "show_clock") == 0)     st->show_clock = (iv != 0);
+        if (strcmp(k, "show_battery") == 0)   st->show_battery = (iv != 0);
+        if (strcmp(k, "startup_tab") == 0)    st->startup_tab = iv;
+        if (strcmp(k, "glow_level") == 0)     st->glow_level = iv;
+        if (strcmp(k, "sort_fav_first") == 0) st->sort_fav_first = (iv != 0);
+        if (strcmp(k, "default_grid") == 0)   st->default_grid = (iv != 0);
+        if (strcmp(k, "dim_timer_min") == 0)  st->dim_timer_min = iv;
+        if (strcmp(k, "shader_mode") == 0)    { st->shader_mode = iv; st->ra_shader = (iv == 0); }
+        if (strcmp(k, "ra_shader") == 0)      st->ra_shader = (iv != 0);
+        if (strcmp(k, "gpu_perf") == 0)       st->gpu_perf = (iv != 0);
+        if (strcmp(k, "ssh_enabled") == 0)    st->ssh_enabled = (iv != 0);
+        if (strcmp(k, "bg_music") == 0)       st->bg_music = (iv != 0);
+        if (strcmp(k, "ui_fps_mode") == 0)    st->ui_fps_mode = iv;
+        if (strcmp(k, "show_fps") == 0)       st->show_fps = (iv != 0);
+        if (strcmp(k, "ff_speed") == 0)       st->ff_speed = iv;
+        if (strcmp(k, "quick_mode") == 0)     st->quick_mode = (iv != 0);
+        if (strcmp(k, "rewind_enabled") == 0) st->rewind_enabled = (iv != 0);
+        if (strcmp(k, "aspect_mode") == 0)    st->aspect_mode = iv;
+        if (strcmp(k, "rumble_pct") == 0)     st->rumble_pct = iv;
+        if (strcmp(k, "deadzone_pct") == 0)   st->deadzone_pct = iv;
+        if (strcmp(k, "stick_sens_pct") == 0) st->stick_sens_pct = iv;
+        if (strcmp(k, "btn_repeat_spd") == 0) st->btn_repeat_spd = iv;
+        if (strcmp(k, "ui_haptics") == 0)     st->ui_haptics = (iv != 0);
     }
     fclose(f);
     if (st->glow_level < 0 || st->glow_level > 2) st->glow_level = 1;
+    if (st->shader_mode < 0 || st->shader_mode > 2) st->shader_mode = 0;
+    if (st->ui_fps_mode < 0 || st->ui_fps_mode > 2) st->ui_fps_mode = 0;
+    if (st->rumble_pct < 0 || st->rumble_pct > 100) st->rumble_pct = 80;
+    if (st->deadzone_pct < 5 || st->deadzone_pct > 45) st->deadzone_pct = 20;
+    if (st->stick_sens_pct < 50 || st->stick_sens_pct > 200) st->stick_sens_pct = 100;
+    if (st->btn_repeat_spd < 0 || st->btn_repeat_spd > 2) st->btn_repeat_spd = 1;
 #endif
 }
 
@@ -74,15 +116,231 @@ void sys_save_settings(const AppSettings *st) {
     FILE *f = fopen(path, "w");
     if (!f) return;
     fprintf(f, "clock_24h=%d\n", st->clock_24h ? 1 : 0);
+    fprintf(f, "show_clock=%d\n", st->show_clock ? 1 : 0);
+    fprintf(f, "show_battery=%d\n", st->show_battery ? 1 : 0);
     fprintf(f, "startup_tab=%d\n", st->startup_tab);
     fprintf(f, "glow_level=%d\n", st->glow_level);
-    fprintf(f, "ra_shader=%d\n", st->ra_shader ? 1 : 0);
+    fprintf(f, "sort_fav_first=%d\n", st->sort_fav_first ? 1 : 0);
+    fprintf(f, "default_grid=%d\n", st->default_grid ? 1 : 0);
+    fprintf(f, "dim_timer_min=%d\n", st->dim_timer_min);
+    fprintf(f, "shader_mode=%d\n", st->shader_mode);
+    fprintf(f, "ra_shader=%d\n", st->shader_mode == 0 ? 1 : 0);
     fprintf(f, "gpu_perf=%d\n", st->gpu_perf ? 1 : 0);
     fprintf(f, "ssh_enabled=%d\n", st->ssh_enabled ? 1 : 0);
     fprintf(f, "bg_music=%d\n", st->bg_music ? 1 : 0);
+    fprintf(f, "ui_fps_mode=%d\n", st->ui_fps_mode);
+    fprintf(f, "show_fps=%d\n", st->show_fps ? 1 : 0);
+    fprintf(f, "ff_speed=%d\n", st->ff_speed);
+    fprintf(f, "quick_mode=%d\n", st->quick_mode ? 1 : 0);
+    fprintf(f, "rewind_enabled=%d\n", st->rewind_enabled ? 1 : 0);
+    fprintf(f, "aspect_mode=%d\n", st->aspect_mode);
+    fprintf(f, "rumble_pct=%d\n", st->rumble_pct);
+    fprintf(f, "deadzone_pct=%d\n", st->deadzone_pct);
+    fprintf(f, "stick_sens_pct=%d\n", st->stick_sens_pct);
+    fprintf(f, "btn_repeat_spd=%d\n", st->btn_repeat_spd);
+    fprintf(f, "ui_haptics=%d\n", st->ui_haptics ? 1 : 0);
     fclose(f);
 #else
     (void)st;
+#endif
+}
+
+static const int G_DEF_PHYS[REMAP_BTN_COUNT] = {1, 0, 2, 3, 4, 5, 6, 7, 12, 13, 14, 15};
+static const char *G_RA_BTN_KEYS[REMAP_BTN_COUNT] = {
+    "input_player1_a_btn", "input_player1_b_btn", "input_player1_x_btn", "input_player1_y_btn",
+    "input_player1_l_btn", "input_player1_r_btn", "input_player1_l2_btn", "input_player1_r2_btn",
+    "input_player1_select_btn", "input_player1_start_btn", "input_player1_l3_btn", "input_player1_r3_btn"
+};
+
+void sys_remap_default(ButtonRemap *rm) {
+    for (int i = 0; i < REMAP_BTN_COUNT; i++) rm->phys_btn[i] = G_DEF_PHYS[i];
+    rm->overridden = false;
+}
+
+const char *sys_remap_btn_name(int idx) {
+    static const char *names[REMAP_BTN_COUNT] = {
+        "A (Confirm)", "B (Back)", "X (Action)", "Y (Special)",
+        "L1 Bumper", "R1 Bumper", "L2 Trigger", "R2 Trigger",
+        "Select", "Start", "L3 Click", "R3 Click"
+    };
+    if (idx < 0 || idx >= REMAP_BTN_COUNT) return "?";
+    return names[idx];
+}
+
+const char *sys_phys_btn_name(int raw_id) {
+    switch (raw_id) {
+        case 0:  return "Btn B (#0)";
+        case 1:  return "Btn A (#1)";
+        case 2:  return "Btn X (#2)";
+        case 3:  return "Btn Y (#3)";
+        case 4:  return "Btn L1 (#4)";
+        case 5:  return "Btn R1 (#5)";
+        case 6:  return "Btn L2 (#6)";
+        case 7:  return "Btn R2 (#7)";
+        case 12: return "Select (#12)";
+        case 13: return "Start (#13)";
+        case 14: return "L3 Stick (#14)";
+        case 15: return "R3 Stick (#15)";
+        default: {
+            static char buf[24];
+            snprintf(buf, sizeof(buf), "Raw #%d", raw_id);
+            return buf;
+        }
+    }
+}
+
+void sys_load_remap(const char *sys_id_or_null, ButtonRemap *out) {
+    sys_remap_default(out);
+    char path[256];
+    if (!sys_id_or_null || !sys_id_or_null[0] || strcmp(sys_id_or_null, "global") == 0) {
+        snprintf(path, sizeof(path), "%s/remap_global.cfg", DLIIIV_CONF_DIR);
+    } else {
+        snprintf(path, sizeof(path), "%s/remap_%s.cfg", DLIIIV_CONF_DIR, sys_id_or_null);
+    }
+    FILE *f = fopen(path, "r");
+    if (!f && sys_id_or_null && sys_id_or_null[0] && strcmp(sys_id_or_null, "global") != 0) {
+        /* Inherit global remap cleanly when no system override file exists */
+        sys_load_remap(NULL, out);
+        out->overridden = false;
+        return;
+    }
+    if (!f) return;
+    out->overridden = (sys_id_or_null && sys_id_or_null[0] && strcmp(sys_id_or_null, "global") != 0);
+    char line[160];
+    while (fgets(line, sizeof(line), f)) {
+        char *eq = strchr(line, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        char key[64] = {0}, val[64] = {0};
+        sscanf(line, " %63s", key);
+        const char *vp = eq + 1;
+        while (*vp == ' ' || *vp == '\t' || *vp == '"') vp++;
+        size_t o = 0;
+        while (*vp && *vp != '"' && *vp != '\r' && *vp != '\n' && o + 1 < sizeof(val)) val[o++] = *vp++;
+        val[o] = '\0';
+        for (int i = 0; i < REMAP_BTN_COUNT; i++) {
+            if (strcmp(key, G_RA_BTN_KEYS[i]) == 0 && val[0]) out->phys_btn[i] = atoi(val);
+        }
+    }
+    fclose(f);
+}
+
+#ifndef _WIN32
+static void update_kv_cfg_file(const char *path, const char *const keys[], const char *const vals[], int count) {
+    FILE *in = fopen(path, "r");
+    if (!in) return;
+    char tmp_path[300];
+    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", path);
+    FILE *out = fopen(tmp_path, "w");
+    if (!out) { fclose(in); return; }
+
+    bool seen[32] = {0};
+    char line[512];
+    while (fgets(line, sizeof(line), in)) {
+        char key_buf[64] = {0};
+        sscanf(line, " %63[^= \t\r\n]", key_buf);
+        int hit = -1;
+        for (int i = 0; i < count && i < 32; i++) {
+            if (strcmp(key_buf, keys[i]) == 0) { hit = i; break; }
+        }
+        if (hit >= 0) {
+            if (!seen[hit]) {
+                fprintf(out, "%s = \"%s\"\n", keys[hit], vals[hit]);
+                seen[hit] = true;
+            }
+        } else {
+            fputs(line, out);
+        }
+    }
+    for (int i = 0; i < count && i < 32; i++) {
+        if (!seen[i]) fprintf(out, "%s = \"%s\"\n", keys[i], vals[i]);
+    }
+    fclose(in);
+    fclose(out);
+    rename(tmp_path, path);
+}
+#endif
+
+void sys_sync_retroarch(const AppSettings *st, const ButtonRemap *uni_rm) {
+#ifndef _WIN32
+    char dz_s[16], sn_s[16], rb_s[16], ff_s[16], asp_s[8], lat_s[8];
+    snprintf(dz_s, sizeof(dz_s), "%.2f0000", st->deadzone_pct / 100.0);
+    snprintf(sn_s, sizeof(sn_s), "%.2f0000", st->stick_sens_pct / 100.0);
+    snprintf(rb_s, sizeof(rb_s), "%d", st->rumble_pct);
+    const char *ffv = (st->ff_speed == 1) ? "2.000000" : (st->ff_speed == 2 ? "3.000000" : (st->ff_speed == 3 ? "4.000000" : "0.000000"));
+    snprintf(ff_s, sizeof(ff_s), "%s", ffv);
+    snprintf(asp_s, sizeof(asp_s), "%s", (st->aspect_mode == 1) ? "0" : (st->aspect_mode == 2 ? "1" : "22"));
+    snprintf(lat_s, sizeof(lat_s), "%s", (st->ui_fps_mode == 2) ? "2" : "1");
+
+    char bvals[REMAP_BTN_COUNT][12];
+    for (int i = 0; i < REMAP_BTN_COUNT; i++) snprintf(bvals[i], 12, "%d", uni_rm->phys_btn[i]);
+
+    const char *keys[26] = {
+        "input_rumble_gain", "input_analog_deadzone", "input_analog_sensitivity",
+        "fps_show", "fastforward_ratio", "video_vsync", "video_max_frame_latency",
+        "savestate_auto_save", "savestate_auto_load", "rewind_enable",
+        "video_scale_integer", "aspect_ratio_index",
+        "video_shader_enable", "video_smooth",
+        G_RA_BTN_KEYS[0], G_RA_BTN_KEYS[1], G_RA_BTN_KEYS[2], G_RA_BTN_KEYS[3],
+        G_RA_BTN_KEYS[4], G_RA_BTN_KEYS[5], G_RA_BTN_KEYS[6], G_RA_BTN_KEYS[7],
+        G_RA_BTN_KEYS[8], G_RA_BTN_KEYS[9], G_RA_BTN_KEYS[10], G_RA_BTN_KEYS[11]
+    };
+    const char *vals[26] = {
+        rb_s, dz_s, sn_s,
+        st->show_fps ? "true" : "false", ff_s,
+        (st->ui_fps_mode == 2) ? "false" : "true", lat_s,
+        st->quick_mode ? "true" : "false", st->quick_mode ? "true" : "false",
+        st->rewind_enabled ? "true" : "false",
+        (st->aspect_mode == 3) ? "true" : "false", asp_s,
+        (st->shader_mode == 0) ? "true" : "false", (st->shader_mode == 1) ? "true" : "false",
+        bvals[0], bvals[1], bvals[2], bvals[3], bvals[4], bvals[5],
+        bvals[6], bvals[7], bvals[8], bvals[9], bvals[10], bvals[11]
+    };
+    update_kv_cfg_file("/home/ark/.config/retroarch/retroarch.cfg", keys, vals, 26);
+    update_kv_cfg_file("/home/ark/.config/retroarch32/retroarch.cfg", keys, vals, 26);
+
+    /* Sync PPSSPP ShowFPSCounter cleanly if ppsspp.ini exists */
+    char psp_cmd[256];
+    snprintf(psp_cmd, sizeof(psp_cmd),
+             "[ -f /home/ark/.config/ppsspp/PSP/SYSTEM/ppsspp.ini ] && "
+             "sed -i 's/^ShowFPSCounter = .*/ShowFPSCounter = %d/' /home/ark/.config/ppsspp/PSP/SYSTEM/ppsspp.ini 2>/dev/null || true",
+             st->show_fps ? 1 : 0);
+    if (system(psp_cmd) != 0) {}
+#else
+    (void)st; (void)uni_rm;
+#endif
+}
+
+void sys_save_remap(const char *sys_id_or_null, const ButtonRemap *rm, const AppSettings *st) {
+#ifndef _WIN32
+    mkdir("/home/ark/.config", 0755);
+    mkdir(DLIIIV_CONF_DIR, 0755);
+    bool is_uni = (!sys_id_or_null || !sys_id_or_null[0] || strcmp(sys_id_or_null, "global") == 0);
+    char path[256];
+    if (is_uni) snprintf(path, sizeof(path), "%s/remap_global.cfg", DLIIIV_CONF_DIR);
+    else        snprintf(path, sizeof(path), "%s/remap_%s.cfg", DLIIIV_CONF_DIR, sys_id_or_null);
+
+    FILE *f = fopen(path, "w");
+    if (f) {
+        for (int i = 0; i < REMAP_BTN_COUNT; i++) {
+            fprintf(f, "%s = \"%d\"\n", G_RA_BTN_KEYS[i], rm->phys_btn[i]);
+        }
+        fclose(f);
+    }
+    if (is_uni && st) sys_sync_retroarch(st, rm);
+#else
+    (void)sys_id_or_null; (void)rm; (void)st;
+#endif
+}
+
+void sys_clear_system_remap(const char *sys_id) {
+#ifndef _WIN32
+    if (!sys_id || !sys_id[0] || strcmp(sys_id, "global") == 0) return;
+    char path[256];
+    snprintf(path, sizeof(path), "%s/remap_%s.cfg", DLIIIV_CONF_DIR, sys_id);
+    unlink(path);
+#else
+    (void)sys_id;
 #endif
 }
 
@@ -203,6 +461,180 @@ void sys_refresh_status(SysStatus *st, bool force_net) {
     }
 }
 
+void sys_set_brightness_raw_temp(int pct) {
+    if (pct < 8) pct = 8;
+    if (pct > 100) pct = 100;
+#ifndef _WIN32
+    int maxb = read_int_file("/sys/class/backlight/backlight/max_brightness", 255);
+    if (maxb <= 0) maxb = 255;
+    int raw = (pct * maxb) / 100;
+    if (raw < 8) raw = 8;
+    char cmd[128];
+    snprintf(cmd, sizeof(cmd), "echo %d | sudo tee /sys/class/backlight/backlight/brightness >/dev/null 2>&1", raw);
+    if (system(cmd) != 0) {}
+#else
+    (void)pct;
+#endif
+}
+
+void sys_perf_sample(PerfTelemetry *pt, const SysStatus *sys, double dt_sec) {
+    if (dt_sec > 0.001 && dt_sec < 0.5) {
+        float inst_fps = (float)(1.0 / dt_sec);
+        float inst_ms = (float)(dt_sec * 1000.0);
+        pt->ui_fps = (pt->ui_fps <= 1.0f) ? inst_fps : (pt->ui_fps * 0.85f + inst_fps * 0.15f);
+        pt->frame_ms = (pt->frame_ms <= 0.1f) ? inst_ms : (pt->frame_ms * 0.85f + inst_ms * 0.15f);
+    }
+
+    static double s_accum = 0.5;
+    s_accum += dt_sec;
+    if (s_accum < 0.5) return;
+    double elapsed = s_accum;
+    s_accum = 0.0;
+
+#ifndef _WIN32
+    /* 1. CPU Load % (/proc/stat) & Clock MHz */
+    static uint64_t prev_tot = 0, prev_idle = 0;
+    FILE *fs = fopen("/proc/stat", "r");
+    if (fs) {
+        char tag[16];
+        unsigned long long u=0, n=0, s=0, id=0, io=0, iq=0, si=0, st=0;
+        if (fscanf(fs, "%15s %llu %llu %llu %llu %llu %llu %llu %llu", tag, &u, &n, &s, &id, &io, &iq, &si, &st) >= 5) {
+            uint64_t tot = (uint64_t)(u + n + s + id + io + iq + si + st);
+            uint64_t idle_all = (uint64_t)(id + io);
+            if (prev_tot > 0 && tot > prev_tot) {
+                uint64_t dt_tot = tot - prev_tot;
+                uint64_t dt_idl = idle_all - prev_idle;
+                int pct = (int)(((dt_tot - dt_idl) * 100) / dt_tot);
+                pt->cpu_pct = pct < 0 ? 0 : (pct > 100 ? 100 : pct);
+            }
+            prev_tot = tot;
+            prev_idle = idle_all;
+        }
+        fclose(fs);
+    }
+    int ckhz = read_int_file("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq", 1296000);
+    pt->cpu_mhz = ckhz / 1000;
+
+    /* 2. GPU Clock MHz & Utilization */
+    pt->gpu_mhz = 520;
+    pt->gpu_load_pct = 0;
+    DIR *dd = opendir("/sys/class/devfreq");
+    if (dd) {
+        struct dirent *de;
+        while ((de = readdir(dd)) != NULL) {
+            if (strstr(de->d_name, "gpu") != NULL) {
+                char p[192];
+                snprintf(p, sizeof(p), "/sys/class/devfreq/%s/cur_freq", de->d_name);
+                long hz = (long)read_int_file(p, 520000000);
+                pt->gpu_mhz = (int)(hz / 1000000L);
+                snprintf(p, sizeof(p), "/sys/class/devfreq/%s/load", de->d_name);
+                char lbuf[64];
+                read_str_file(p, lbuf, sizeof(lbuf), "0@520000000");
+                pt->gpu_load_pct = atoi(lbuf);
+                break;
+            }
+        }
+        closedir(dd);
+    }
+
+    /* 3. RAM & Swap (/proc/meminfo) */
+    FILE *fm = fopen("/proc/meminfo", "r");
+    if (fm) {
+        unsigned long mem_tot = 0, mem_avail = 0, sw_tot = 0, sw_free = 0;
+        char line[128];
+        while (fgets(line, sizeof(line), fm)) {
+            if (strncmp(line, "MemTotal:", 9) == 0)     sscanf(line + 9, "%lu", &mem_tot);
+            if (strncmp(line, "MemAvailable:", 13) == 0) sscanf(line + 13, "%lu", &mem_avail);
+            if (strncmp(line, "SwapTotal:", 10) == 0)    sscanf(line + 10, "%lu", &sw_tot);
+            if (strncmp(line, "SwapFree:", 9) == 0)      sscanf(line + 9, "%lu", &sw_free);
+        }
+        fclose(fm);
+        if (mem_tot > 0) {
+            pt->ram_total_mb = (int)(mem_tot / 1024);
+            pt->ram_used_mb  = (int)((mem_tot > mem_avail ? mem_tot - mem_avail : 0) / 1024);
+            pt->ram_pct = (pt->ram_used_mb * 100) / pt->ram_total_mb;
+            pt->swap_used_mb = (int)((sw_tot > sw_free ? sw_tot - sw_free : 0) / 1024);
+        }
+    }
+
+    /* 4. Wi-Fi Signal Strength (/proc/net/wireless) & Live RX/TX KB/s (/proc/net/dev) */
+    pt->wifi_sig_pct = 0;
+    pt->wifi_dbm = -95;
+    FILE *fw = fopen("/proc/net/wireless", "r");
+    if (fw) {
+        char line[256];
+        while (fgets(line, sizeof(line), fw)) {
+            char *wl = strstr(line, "wlan");
+            if (wl) {
+                char iface[32]; int st = 0; float link = 0, level = -70, noise = -95;
+                if (sscanf(wl, "%31[^:]: %d %f %f %f", iface, &st, &link, &level, &noise) >= 4) {
+                    int pct = (int)((link * 100.0f) / 70.0f);
+                    if (pct > 100) pct = 100;
+                    if (pct <= 0 && level < 0) {
+                        pct = (int)(2 * (level + 100));
+                        if (pct < 0) pct = 0; if (pct > 100) pct = 100;
+                    }
+                    pt->wifi_sig_pct = pct;
+                    pt->wifi_dbm = (int)level;
+                }
+            }
+        }
+        fclose(fw);
+    }
+    if (sys && sys->wifi_up && pt->wifi_sig_pct == 0) pt->wifi_sig_pct = 75;
+
+    static uint64_t prev_rx = 0, prev_tx = 0;
+    FILE *fn = fopen("/proc/net/dev", "r");
+    if (fn) {
+        char line[256];
+        while (fgets(line, sizeof(line), fn)) {
+            char *wl = strstr(line, "wlan0:");
+            if (wl) {
+                unsigned long long rx_b=0, rx_p=0, d1=0, d2=0, d3=0, d4=0, d5=0, d6=0, tx_b=0;
+                if (sscanf(wl + 6, "%llu %llu %llu %llu %llu %llu %llu %llu %llu",
+                           &rx_b, &rx_p, &d1, &d2, &d3, &d4, &d5, &d6, &tx_b) >= 9) {
+                    if (prev_rx > 0 && elapsed > 0.05) {
+                        pt->net_rx_kbps = (float)((rx_b >= prev_rx ? rx_b - prev_rx : 0) / 1024.0 / elapsed);
+                        pt->net_tx_kbps = (float)((tx_b >= prev_tx ? tx_b - prev_tx : 0) / 1024.0 / elapsed);
+                    }
+                    prev_rx = rx_b; prev_tx = tx_b;
+                }
+                break;
+            }
+        }
+        fclose(fn);
+    }
+#else
+    (void)sys;
+    (void)elapsed;
+    pt->cpu_pct = 18;
+    pt->cpu_mhz = 1296;
+    pt->gpu_mhz = 520;
+    pt->gpu_load_pct = 12;
+    pt->ram_total_mb = 960;
+    pt->ram_used_mb = 284;
+    pt->ram_pct = 29;
+    pt->swap_used_mb = 16;
+    pt->wifi_sig_pct = 86;
+    pt->wifi_dbm = -54;
+    pt->net_rx_kbps = 14.2f;
+    pt->net_tx_kbps = 2.1f;
+#endif
+
+    float tot_net = pt->net_rx_kbps + pt->net_tx_kbps;
+    if (tot_net > pt->net_peak_kbps) pt->net_peak_kbps = tot_net;
+    if (pt->net_peak_kbps < 50.0f) pt->net_peak_kbps = 50.0f;
+
+    int idx = pt->hist_head;
+    pt->hist_cpu[idx]  = (float)pt->cpu_pct;
+    pt->hist_ram[idx]  = (float)pt->ram_pct;
+    pt->hist_fps[idx]  = pt->ui_fps;
+    pt->hist_rx[idx]   = pt->net_rx_kbps;
+    pt->hist_tx[idx]   = pt->net_tx_kbps;
+    pt->hist_wifi[idx] = (float)pt->wifi_sig_pct;
+    pt->hist_head = (idx + 1) % PERF_HIST_LEN;
+}
+
 void sys_set_brightness(int pct, SysStatus *st) {
     if (pct < 8) pct = 8;
     if (pct > 100) pct = 100;
@@ -281,6 +713,8 @@ void sys_set_gpu_perf(bool locked, SysStatus *st) {
              "echo '%s' | sudo tee \"$g/min_freq\" >/dev/null 2>&1 || true; done",
              gov, minf);
     if (system(cmd) != 0) {}
+#else
+    (void)locked;
 #endif
     (void)st;
 }

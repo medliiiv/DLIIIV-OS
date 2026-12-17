@@ -45,6 +45,23 @@ int main(void) {
     }
     CHECK(found_ports && found_psp);
 
+    /* Controls Remap & Live Telemetry Host Tests */
+    ButtonRemap rm;
+    sys_remap_default(&rm);
+    CHECK(!rm.overridden);
+    CHECK(rm.phys_btn[0] == 1 && rm.phys_btn[1] == 0);
+    CHECK(strcmp(sys_remap_btn_name(0), "A (Confirm)") == 0);
+
+    PerfTelemetry pt;
+    SysStatus st;
+    memset(&pt, 0, sizeof(pt));
+    memset(&st, 0, sizeof(st));
+    st.wifi_up = true;
+    snprintf(st.wifi_ssid, sizeof(st.wifi_ssid), "TestNet");
+    sys_perf_sample(&pt, &st, 0.016);
+    CHECK(pt.cpu_mhz > 0 && pt.ram_total_mb > 0 && pt.hist_head == 1);
+    CHECK(pt.ui_fps > 50.0f);
+
     MediaState ms;
     media_init(&ms);
     ms.lrc_count = 3;

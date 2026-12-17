@@ -127,6 +127,7 @@ static struct {
     uint8_t (*JoystickGetHat)(void *, int);
     uint8_t (*JoystickGetButton)(void *, int);
     int  (*JoystickEventState)(int);
+    int  (*JoystickRumble)(void *, uint16_t, uint16_t, uint32_t);
     uint32_t (*OpenAudioDevice)(const char *, int, const SDL_AudioSpec_raw *, SDL_AudioSpec_raw *, int);
     void (*CloseAudioDevice)(uint32_t);
     int  (*QueueAudio)(uint32_t, const void *, uint32_t);
@@ -596,6 +597,7 @@ static bool load_sdl_syms(void) {
     RESOLVE(ShowCursor); RESOLVE(NumJoysticks); RESOLVE(JoystickOpen);
     RESOLVE(JoystickClose); RESOLVE(JoystickGetAxis); RESOLVE(JoystickGetHat);
     RESOLVE(JoystickGetButton); RESOLVE(JoystickEventState);
+    S.JoystickRumble = (int (*)(void *, uint16_t, uint16_t, uint32_t))dlsym(S.lib, "SDL_JoystickRumble");
     RESOLVE(OpenAudioDevice); RESOLVE(CloseAudioDevice); RESOLVE(QueueAudio);
     RESOLVE(GetQueuedAudioSize); RESOLVE(ClearQueuedAudio); RESOLVE(PauseAudioDevice);
     RESOLVE(GetError);
@@ -728,6 +730,12 @@ void ui_fill_rect(int x, int y, int w, int h, Color c) {
     S.SetRenderDrawColor(g_ren, c.r, c.g, c.b, c.a);
     SDL_Rect rc = {x, y, w, h};
     S.RenderFillRect(g_ren, &rc);
+}
+
+void ui_draw_line(int x1, int y1, int x2, int y2, Color c) {
+    if (c.a == 0 || !g_ren) return;
+    S.SetRenderDrawColor(g_ren, c.r, c.g, c.b, c.a);
+    S.RenderDrawLine(g_ren, x1, y1, x2, y2);
 }
 
 /* Draw quadrant flipped via RenderCopyEx? Wait - we didn't bind RenderCopyEx!
@@ -1007,25 +1015,69 @@ void ui_sleep_ms(uint32_t ms) {
     if (S.Delay) S.Delay(ms);
 }
 
+static int  g_deadzone_pct   = 20;
+static int  g_stick_sens_pct = 100;
+static int  g_repeat_spd     = 1; /* 0=Fast, 1=Normal, 2=Relaxed */
+static int  g_phys_for_act[REMAP_BTN_COUNT] = {1, 0, 2, 3, 4, 5, 6, 7, 12, 13, 14, 15};
+static bool g_btn_capturing  = false;
+static int  g_captured_btn   = -1;
+
+void ui_set_input_tuning(int deadzone_pct, int sens_pct, int repeat_spd, const int phys_for_act[REMAP_BTN_COUNT]) {
+    if (deadzone_pct < 5) deadzone_pct = 5;
+    if (deadzone_pct > 45) deadzone_pct = 45;
+    if (sens_pct < 50) sens_pct = 50;
+    if (sens_pct > 200) sens_pct = 200;
+    if (repeat_spd < 0) repeat_spd = 0;
+    if (repeat_spd > 2) repeat_spd = 2;
+    g_deadzone_pct = deadzone_pct;
+    g_stick_sens_pct = sens_pct;
+    g_repeat_spd = repeat_spd;
+    if (phys_for_act) {
+        for (int i = 0; i < REMAP_BTN_COUNT; i++) g_phys_for_act[i] = phys_for_act[i];
+    }
+}
+
+void ui_start_btn_capture(void) {
+    g_btn_capturing = true;
+    g_captured_btn = -1;
+}
+
+int ui_poll_captured_btn(void) {
+    int r = g_captured_btn;
+    if (r >= 0) {
+        g_captured_btn = -1;
+        g_btn_capturing = false;
+    }
+    return r;
+}
+
+void ui_cancel_btn_capture(void) {
+    g_btn_capturing = false;
+    g_captured_btn = -1;
+}
+
+void ui_rumble_pulse(int intensity_pct, int duration_ms) {
+    if (intensity_pct <= 0 || duration_ms <= 0) return;
+    if (intensity_pct > 100) intensity_pct = 100;
+    if (g_joy && S.JoystickRumble) {
+        uint16_t amp = (uint16_t)((intensity_pct * 65535) / 100);
+        S.JoystickRumble(g_joy, amp, amp, (uint32_t)duration_ms);
+    }
+}
+
 static InputAction map_joy_button(uint8_t b) {
-    /* GO-Super Gamepad verified raw indices (es_input.cfg) */
+    static const InputAction act_slots[REMAP_BTN_COUNT] = {
+        ACT_A, ACT_B, ACT_X, ACT_Y, ACT_L1, ACT_R1, ACT_L2, ACT_R2,
+        ACT_SELECT, ACT_START, ACT_L3, ACT_R3
+    };
+    for (int i = 0; i < REMAP_BTN_COUNT; i++) {
+        if (g_phys_for_act[i] == (int)b) return act_slots[i];
+    }
     switch (b) {
-        case 1:  return ACT_A;
-        case 0:  return ACT_B;
-        case 2:  return ACT_X;
-        case 3:  return ACT_Y;
-        case 4:  return ACT_L1;
-        case 5:  return ACT_R1;
-        case 6:  return ACT_L2;
-        case 7:  return ACT_R2;
         case 8:  return ACT_UP;
         case 9:  return ACT_DOWN;
         case 10: return ACT_LEFT;
         case 11: return ACT_RIGHT;
-        case 12: return ACT_SELECT;
-        case 13: return ACT_START;
-        case 14: return ACT_L3;
-        case 15: return ACT_R3;
         case 16: return ACT_FN;
         default: return ACT_NONE;
     }
@@ -1060,6 +1112,13 @@ void ui_poll_inputs(bool held[24], bool pressed[24], float *lx, float *ly, float
         } else if (ev.type == DL_EVT_JOYDEVADDED && !g_joy) {
             g_joy = S.JoystickOpen(ev.jbutton.which);
         } else if (ev.type == DL_EVT_JOYBUTTONDOWN || ev.type == DL_EVT_JOYBUTTONUP) {
+            if (g_btn_capturing && ev.type == DL_EVT_JOYBUTTONDOWN) {
+                uint8_t raw = ev.jbutton.button;
+                if (raw != 8 && raw != 9 && raw != 10 && raw != 11 && raw != 16) {
+                    g_captured_btn = (int)raw;
+                    continue;
+                }
+            }
             InputAction act = map_joy_button(ev.jbutton.button);
             if (act != ACT_NONE) {
                 bool down = (ev.type == DL_EVT_JOYBUTTONDOWN);
@@ -1092,19 +1151,32 @@ void ui_poll_inputs(bool held[24], bool pressed[24], float *lx, float *ly, float
         frx = S.JoystickGetAxis(g_joy, 2) / 32767.0f;
         fry = S.JoystickGetAxis(g_joy, 3) / 32767.0f;
     }
-    if (fabsf(flx) < 0.22f) flx = 0.0f;
-    if (fabsf(fly) < 0.22f) fly = 0.0f;
-    if (fabsf(frx) < 0.22f) frx = 0.0f;
-    if (fabsf(fry) < 0.22f) fry = 0.0f;
-    *lx = flx; *ly = fly; *rx = frx; *ry = fry;
+    float dz = g_deadzone_pct / 100.0f;
+    float sens = g_stick_sens_pct / 100.0f;
+    float vals[4] = {flx, fly, frx, fry};
+    for (int i = 0; i < 4; i++) {
+        float v = vals[i];
+        if (fabsf(v) < dz) v = 0.0f;
+        else {
+            float sign = (v < 0.0f) ? -1.0f : 1.0f;
+            float norm = (fabsf(v) - dz) / (1.0f - dz);
+            v = sign * norm * sens;
+            if (v > 1.0f) v = 1.0f;
+            if (v < -1.0f) v = -1.0f;
+        }
+        vals[i] = v;
+    }
+    *lx = vals[0]; *ly = vals[1]; *rx = vals[2]; *ry = vals[3];
 
-    /* Analog Left Stick + D-pad smooth auto-repeat */
+    /* Analog Left Stick + D-pad auto-repeat (respects Button Repeat Speed setting) */
     uint32_t now = ui_ticks();
+    uint32_t rep_init = (g_repeat_spd == 0) ? 190u : (g_repeat_spd == 2 ? 430u : 300u);
+    uint32_t rep_step = (g_repeat_spd == 0) ?  55u : (g_repeat_spd == 2 ? 140u :  90u);
     bool dirs[4] = {
-        held[ACT_UP]    || fly < -0.58f,
-        held[ACT_DOWN]  || fly >  0.58f,
-        held[ACT_LEFT]  || flx < -0.58f,
-        held[ACT_RIGHT] || flx >  0.58f
+        held[ACT_UP]    || vals[1] < -0.52f,
+        held[ACT_DOWN]  || vals[1] >  0.52f,
+        held[ACT_LEFT]  || vals[0] < -0.52f,
+        held[ACT_RIGHT] || vals[0] >  0.52f
     };
     InputAction dacts[4] = {ACT_UP, ACT_DOWN, ACT_LEFT, ACT_RIGHT};
     for (int i = 0; i < 4; i++) {
@@ -1112,10 +1184,10 @@ void ui_poll_inputs(bool held[24], bool pressed[24], float *lx, float *ly, float
         if (dirs[i]) {
             if (!s_prev[a]) {
                 pressed[a] = true;
-                s_repeat_at[i] = now + 310;
+                s_repeat_at[i] = now + rep_init;
             } else if (now >= s_repeat_at[i]) {
                 pressed[a] = true;
-                s_repeat_at[i] = now + 95;
+                s_repeat_at[i] = now + rep_step;
             }
         }
         s_prev[a] = dirs[i];

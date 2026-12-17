@@ -136,6 +136,13 @@ static int cmp_game_name(const void *a, const void *b) {
     return strcasecmp(ga->name, gb->name);
 }
 
+static int cmp_game_fav_first(const void *a, const void *b) {
+    const GameEntry *ga = (const GameEntry *)a;
+    const GameEntry *gb = (const GameEntry *)b;
+    if (ga->favorite != gb->favorite) return ga->favorite ? -1 : 1;
+    return strcasecmp(ga->name, gb->name);
+}
+
 static int cmp_sys_priority(const char *id) {
     if (strcmp(id, "ports") == 0)     return 1;
     if (strcmp(id, "ppsspp") == 0 || strcmp(id, "psp") == 0) return 2;
@@ -250,6 +257,14 @@ static void load_favorites_and_recents(GameLibrary *lib) {
             }
         }
         fclose(ff);
+    }
+
+    if (lib->sort_fav_first) {
+        for (int s = 0; s < lib->sys_count; s++) {
+            int f0 = lib->systems[s].first_game;
+            int cnt = lib->systems[s].game_count;
+            if (cnt > 1) qsort(&lib->games[f0], (size_t)cnt, sizeof(GameEntry), cmp_game_fav_first);
+        }
     }
 
     lib->recent_count = 0;
