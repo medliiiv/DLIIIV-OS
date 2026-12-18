@@ -6,7 +6,7 @@ RGB_SRCS := src/rgb_hw.c src/dliiiv_rgb_main.c
 
 .PHONY: all clean test
 
-all: build/dliiiv-os build/dliiiv-rgb
+all: build/dliiiv-os build/dliiiv-rgb build/dliiiv-splash
 
 build:
 	mkdir -p build
@@ -16,6 +16,9 @@ build/dliiiv-os: $(OS_SRCS) src/dliiiv.h src/systems_table.h | build
 
 build/dliiiv-rgb: $(RGB_SRCS) src/dliiiv.h | build
 	$(CC) $(CFLAGS) -o $@ $(RGB_SRCS) -lm
+
+build/dliiiv-splash: src/dliiiv_splash_main.c | build
+	$(CC) $(CFLAGS) -o $@ $< -lm
 
 test:
 	mkdir -p build

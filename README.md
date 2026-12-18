@@ -2,7 +2,7 @@
 
 **A smooth, sleek, fast-booting home screen and media center made for the R36 Ultra X gaming handheld.**
 
-DLIIIV OS replaces slow retro menus with a clean frosted-glass interface that starts quickly, lets you browse your games with box art, customize your thumbstick lights, watch movies, listen to music with live lyrics, connect to Wi-Fi right from your console, and fine-tune every button, stick, and vibration setting — with buttery-smooth **60 FPS zero-lag scrolling** and clean **animated iOS-style On/Off toggles** across all settings.
+DLIIIV OS replaces slow retro menus with a clean frosted-glass interface featuring a zero-black-screen animated boot loading & welcome screen, smooth launch/power animations, game browsing with box art, custom thumbstick lights, movies, music with live lyrics, built-in Wi-Fi, and full button, stick, and vibration tuning — all running at **60 FPS** in lightweight pure C designed for the 1 GB RAM console.
 
 ---
 
