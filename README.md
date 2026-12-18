@@ -84,10 +84,14 @@ Go to **System** and press **R2** to open **2. Live Perf & Network**:
 - Press **Y** to show or hide the live **FPS Counter** in the top bar and inside games.
 - Press **X** to toggle full **Performance** speed mode.
 
-### 8. Handy Shortcuts While Playing Games
-| Shortcut | Action |
+### 8. Power Button Menu, Crash Recovery & In-Game Shortcuts
+| Button / Shortcut | What It Does |
 |---|---|
-| **FN + Start** *(press twice if asked)* | Exit a retro game and return to DLIIIV OS |
+| **Hold Power Button (> 4 seconds)** | Opens the **Power & System Splash Menu** anytime — even inside a game! Use your sticks or D-Pad to **Reload Game**, **Go Home**, **Sleep**, **Restart**, **Power Off**, toggle **RGB Lights**, or adjust brightness (**L1 / R1**). |
+| **Quick Tap Power Button** | Puts the handheld into **Sleep Mode** right away (tap again to wake up). |
+| **Hold FN + Start (2.5 seconds)** | Unfreezes a stuck game safely and opens the **Reload Prompt** (**"Yea"** to clean & reload, **"Naah"** to go back to DLIIIV OS). |
+| **Game Crash / Launch Problem** | If any game crashes or fails to open, DLIIIV OS automatically shows **"Yea"** (clean & reload) or **"Naah"** (go back). |
+| **FN + Start** | Exit a retro game and return to DLIIIV OS |
 | **FN + X** | Open the in-game quick menu (Save, Load, Fast-Forward, Shaders) |
 | **FN + R1 / L1** | Quick Save State / Quick Load State in retro games |
 | **L2** *(inside DS games)* | Swap top/bottom DS screens |
