@@ -84,6 +84,33 @@ int main(void) {
     ms.pos_sec = 12.0; CHECK(media_active_lrc_index(&ms) == 1);
     ms.pos_sec = 30.0; CHECK(media_active_lrc_index(&ms) == 2);
 
+    /* Game Exit / Crash / Freeze Classification Tests */
+    GameExitInfo ge;
+    sys_classify_game_exit("gba", 0, 0, 12.0, false, false, NULL, &ge);
+    CHECK(!ge.had_issue && !ge.was_frozen && !ge.power_menu_req);
+
+    sys_classify_game_exit("ports", 0, 11, 5.0, false, false, "Segfault in glDraw", &ge);
+    CHECK(ge.had_issue && ge.term_sig == 11 && strstr(ge.reason, "memory error") != NULL);
+    CHECK(strcmp(ge.detail, "Segfault in glDraw") == 0);
+
+    sys_classify_game_exit("psp", 139, 0, 4.0, false, false, NULL, &ge);
+    CHECK(ge.had_issue && ge.term_sig == 11);
+
+    sys_classify_game_exit("ports", 127, 0, 3.0, false, false, "error while loading shared libraries", &ge);
+    CHECK(ge.had_issue && ge.exit_code == 127);
+
+    sys_classify_game_exit("ports", 0, 0, 0.8, false, false, NULL, &ge);
+    CHECK(ge.had_issue && strstr(ge.reason, "immediately") != NULL);
+
+    sys_classify_game_exit("tools", 0, 0, 0.4, false, false, NULL, &ge);
+    CHECK(!ge.had_issue);
+
+    sys_classify_game_exit("psx", 143, 0, 30.0, true, false, NULL, &ge);
+    CHECK(ge.had_issue && ge.was_frozen && strstr(ge.reason, "responding") != NULL);
+
+    sys_classify_game_exit("snes", 143, 0, 20.0, false, true, NULL, &ge);
+    CHECK(!ge.had_issue && ge.power_menu_req);
+
     printf("ALL DLIIIV HOST TESTS PASSED (presets=%d, systems=%d)\n",
            G_RGB_PRESETS_COUNT, G_SYS_DEFS_COUNT);
     return 0;

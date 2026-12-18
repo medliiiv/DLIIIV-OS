@@ -12,13 +12,20 @@
 #include <pthread.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <sys/stat.h>
 #endif
 
 static volatile sig_atomic_t g_quit = 0;
+static volatile sig_atomic_t g_power_sig = 0;
 
 static void on_sig(int sig) {
     (void)sig;
     g_quit = 1;
+}
+
+static void on_power_sig(int sig) {
+    (void)sig;
+    g_power_sig = 1;
 }
 
 static void haptic_toggle_click(const AppState *app) {
@@ -81,9 +88,106 @@ static void launch_selected_game(AppState *app, int game_idx) {
     const GameEntry *g = &app->lib.games[game_idx];
     const SystemEntry *s = &app->lib.systems[g->sys_idx];
     ui_play_launch_anim(app, g->name, s->fullname, g->img_path);
-    lib_launch_game(&app->lib, game_idx, &app->rgb);
+    GameExitInfo info;
+    lib_launch_game(&app->lib, game_idx, &app->rgb, &info);
     app->resume_fade = 1.0f;
     sys_refresh_status(&app->sys, true);
+
+    if (info.power_menu_req) {
+        app->power_menu = true;
+        app->power_from_game = true;
+        app->power_from_frozen = info.was_frozen;
+        app->power_last_game_idx = game_idx;
+        app->power_sel = 0;
+        app->power_anim = 0.0f;
+    } else if (info.had_issue) {
+        app->crash_modal = true;
+        app->crash_game_idx = game_idx;
+        app->crash_sel = 0;
+        app->crash_anim = 0.0f;
+        app->crash_info = info;
+    }
+}
+
+static void enter_sleep_from_menu(AppState *app) {
+    app->power_menu = false;
+    app->power_from_game = false;
+    ui_draw_busy_overlay("ENTERING SLEEP MODE", "Tap Power button to wake up");
+    sys_suspend_now();
+    rgb_load_config(&app->rgb);
+    sync_rgb_ui_fields(app);
+    rgb_notify_daemon_reload(&app->rgb);
+    sys_refresh_status(&app->sys, true);
+    app->resume_fade = 1.0f;
+    if (app->power_only_mode) g_quit = 1;
+}
+
+static void execute_power_menu_choice(AppState *app, int slot) {
+    if (app->power_from_game) {
+        if (slot == 0) {
+            int gi = app->power_last_game_idx;
+            app->power_menu = false;
+            app->power_from_game = false;
+            sys_cleanup_before_reload();
+            launch_selected_game(app, gi);
+        } else if (slot == 1) {
+            app->power_menu = false;
+            app->power_from_game = false;
+            if (app->power_only_mode) g_quit = 1;
+        } else if (slot == 2) {
+            enter_sleep_from_menu(app);
+        } else if (slot == 3) {
+            app->power_menu = false;
+            ui_play_power_anim(app, true);
+            sys_reboot_now();
+        } else if (slot == 4) {
+            app->power_menu = false;
+            ui_play_power_anim(app, false);
+            sys_poweroff_now();
+        } else if (slot == 5) {
+            if (app->rgb.style == RGB_STYLE_OFF) {
+                app->rgb.style = (app->rgb_last_active_style != RGB_STYLE_OFF) ? app->rgb_last_active_style : RGB_STYLE_SOLID;
+            } else {
+                app->rgb_last_active_style = app->rgb.style;
+                app->rgb.style = RGB_STYLE_OFF;
+            }
+            app->rgb_anim_sel = (int)app->rgb.style;
+            rgb_save_config(&app->rgb);
+            rgb_notify_daemon_reload(&app->rgb);
+            haptic_toggle_click(app);
+            ui_set_toast(app, app->rgb.style == RGB_STYLE_OFF ? "RGB LEDs Off" : "RGB LEDs Enabled", 1500);
+        }
+    } else {
+        if (slot == 0) {
+            app->power_menu = false;
+            if (app->power_only_mode) g_quit = 1;
+        } else if (slot == 1) {
+            enter_sleep_from_menu(app);
+        } else if (slot == 2) {
+            app->power_menu = false;
+            ui_play_power_anim(app, true);
+            sys_reboot_now();
+        } else if (slot == 3) {
+            app->power_menu = false;
+            ui_play_power_anim(app, false);
+            sys_poweroff_now();
+        } else if (slot == 4) {
+            if (app->rgb.style == RGB_STYLE_OFF) {
+                app->rgb.style = (app->rgb_last_active_style != RGB_STYLE_OFF) ? app->rgb_last_active_style : RGB_STYLE_SOLID;
+            } else {
+                app->rgb_last_active_style = app->rgb.style;
+                app->rgb.style = RGB_STYLE_OFF;
+            }
+            app->rgb_anim_sel = (int)app->rgb.style;
+            rgb_save_config(&app->rgb);
+            rgb_notify_daemon_reload(&app->rgb);
+            haptic_toggle_click(app);
+            ui_set_toast(app, app->rgb.style == RGB_STYLE_OFF ? "RGB LEDs Off" : "RGB LEDs Enabled", 1500);
+        } else if (slot == 5) {
+            app->power_menu = false;
+            sys_switch_to_es(!app->sys.use_es);
+        }
+    }
 }
 
 void ui_handle_input(AppState *app, const bool held[24], const bool pressed[24], float lx, float ly, float rx, float ry) {
@@ -124,6 +228,40 @@ void ui_handle_input(AppState *app, const bool held[24], const bool pressed[24],
         } else if (pressed[ACT_B]) {
             ui_cancel_btn_capture();
             app->ctrl_capturing = false;
+        }
+        return;
+    }
+
+    if (app->power_menu) {
+        if (pressed[ACT_LEFT])  { app->power_sel = (app->power_sel % 3 == 0) ? app->power_sel + 2 : app->power_sel - 1; haptic_toggle_click(app); }
+        if (pressed[ACT_RIGHT]) { app->power_sel = (app->power_sel % 3 == 2) ? app->power_sel - 2 : app->power_sel + 1; haptic_toggle_click(app); }
+        if (pressed[ACT_UP] || pressed[ACT_DOWN]) { app->power_sel = (app->power_sel + 3) % 6; haptic_toggle_click(app); }
+        if (pressed[ACT_L1]) { sys_set_brightness(app->sys.brightness_pct - 10, &app->sys); }
+        if (pressed[ACT_R1]) { sys_set_brightness(app->sys.brightness_pct + 10, &app->sys); }
+        if (pressed[ACT_B] || pressed[ACT_START]) {
+            app->power_menu = false;
+            app->power_from_game = false;
+            if (app->power_only_mode) g_quit = 1;
+        } else if (pressed[ACT_A]) {
+            execute_power_menu_choice(app, app->power_sel);
+        }
+        return;
+    }
+
+    if (app->crash_modal) {
+        if (pressed[ACT_LEFT] || pressed[ACT_RIGHT]) {
+            app->crash_sel = (app->crash_sel == 0) ? 1 : 0;
+            haptic_toggle_click(app);
+        } else if (pressed[ACT_B]) {
+            app->crash_modal = false;
+        } else if (pressed[ACT_A]) {
+            int gi = app->crash_game_idx;
+            bool reload = (app->crash_sel == 0);
+            app->crash_modal = false;
+            if (reload) {
+                sys_cleanup_before_reload();
+                launch_selected_game(app, gi);
+            }
         }
         return;
     }
@@ -602,9 +740,16 @@ void ui_handle_input(AppState *app, const bool held[24], const bool pressed[24],
             if (pressed[ACT_A]) {
                 const MovieEntry *mv = &app->media.movies[app->movie_sel];
                 ui_play_launch_anim(app, mv->title, "DLIIIV Cinema  •  1024x768", mv->thumb_path);
-                media_launch_movie(&app->media, app->movie_sel, &app->rgb);
+                bool pwr = media_launch_movie(&app->media, app->movie_sel, &app->rgb);
                 app->resume_fade = 1.0f;
                 sys_refresh_status(&app->sys, true);
+                if (pwr) {
+                    app->power_menu = true;
+                    app->power_from_game = false;
+                    app->power_from_frozen = false;
+                    app->power_sel = 0;
+                    app->power_anim = 0.0f;
+                }
             }
             break;
         }
@@ -884,6 +1029,7 @@ void ui_handle_input(AppState *app, const bool held[24], const bool pressed[24],
                 sys_save_settings(&app->settings);
             } else if (s == 29 && pressed[ACT_A]) {
                 ui_draw_busy_overlay("RESCANNING CONSOLE...", "Scanning ROMs, Ports, Music & Movies");
+                lib_invalidate_cache();
                 lib_scan_all(&app->lib);
                 media_scan(&app->media);
                 if (app->ctrl_scope_idx > app->lib.sys_count) app->ctrl_scope_idx = 0;
@@ -920,10 +1066,14 @@ typedef struct {
 
 static void *boot_scan_thread_fn(void *arg) {
     BootScanCtx *ctx = (BootScanCtx *)arg;
-    lib_scan_all(&ctx->app->lib);
+    if (!lib_load_cache(&ctx->app->lib)) {
+        lib_scan_all(&ctx->app->lib);
+    }
     ctx->app->lib.scan_progress = 93;
-    snprintf(ctx->app->lib.scan_stage, sizeof(ctx->app->lib.scan_stage), "Scanning Music & Cinema...");
-    media_scan(&ctx->app->media);
+    snprintf(ctx->app->lib.scan_stage, sizeof(ctx->app->lib.scan_stage), "Loading Music & Cinema...");
+    if (!media_load_cache(&ctx->app->media)) {
+        media_scan(&ctx->app->media);
+    }
     ctx->app->lib.scan_progress = 100;
     snprintf(ctx->app->lib.scan_stage, sizeof(ctx->app->lib.scan_stage), "Console Ready");
     ctx->done = 1;
@@ -934,6 +1084,9 @@ static void *boot_scan_thread_fn(void *arg) {
 int main(int argc, char **argv) {
     signal(SIGTERM, on_sig);
     signal(SIGINT, on_sig);
+#ifndef _WIN32
+    signal(SIGUSR1, on_power_sig);
+#endif
     srand((unsigned int)time(NULL));
 
     AppState *app = (AppState *)calloc(1, sizeof(AppState));
@@ -949,8 +1102,14 @@ int main(int argc, char **argv) {
     app->rgb_sync_rings = true;
     app->media.bg_mode = app->settings.bg_music;
 
-    for (int i = 1; i + 1 < argc; i++) {
-        if (strcmp(argv[i], "--tab") == 0) {
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--power-menu") == 0) {
+            app->power_menu = true;
+            app->power_only_mode = true;
+            app->tool_mode = true;
+            app->power_sel = 0;
+            app->power_anim = 1.0f;
+        } else if (strcmp(argv[i], "--tab") == 0 && i + 1 < argc) {
             app->tool_mode = true;
             if (strcmp(argv[i + 1], "rgb") == 0)     app->tab = TAB_RGB;
             if (strcmp(argv[i + 1], "music") == 0)   app->tab = TAB_MUSIC;
@@ -958,8 +1117,20 @@ int main(int argc, char **argv) {
             if (strcmp(argv[i + 1], "ports") == 0)   app->tab = TAB_PORTS;
             if (strcmp(argv[i + 1], "library") == 0) app->tab = TAB_LIBRARY;
             if (strcmp(argv[i + 1], "system") == 0)  app->tab = TAB_SYSTEM;
+            i++;
         }
     }
+
+#ifndef _WIN32
+    if (!app->power_only_mode) {
+        FILE *pf = fopen(DLIIIV_OS_PID, "w");
+        if (pf) {
+            fprintf(pf, "%d\n", (int)getpid());
+            fclose(pf);
+            chmod(DLIIIV_OS_PID, 0666);
+        }
+    }
+#endif
 
     sys_bg_start();
 
@@ -1012,8 +1183,6 @@ int main(int argc, char **argv) {
         if (!ui_has_vsync()) ui_sleep_ms(16);
     }
     if (scan_threaded) pthread_join(scan_th, NULL);
-    /* Crisp final 100% pulse frame */
-    ui_render_loading_frame((ui_ticks() - load_t0) / 1000.0, 100, "Console Ready", lac1, lac2);
 #else
     lib_scan_all(&app->lib);
     media_scan(&app->media);
@@ -1027,6 +1196,7 @@ int main(int argc, char **argv) {
     uint32_t last_t = ui_ticks();
     uint32_t last_hw = last_t;
     uint32_t last_rgb_watch = last_t;
+    uint32_t last_pwr_watch = last_t;
     bool was_synth_live = false;
     app->last_input_ms = last_t;
     double last_rgb_tx = 0.0;
@@ -1061,6 +1231,25 @@ int main(int argc, char **argv) {
         }
 
         ui_handle_input(app, held, pressed, lx, ly, rx, ry);
+
+#ifndef _WIN32
+        /* Instant Power Splash Menu activation via SIGUSR1 or /run/dliiiv_power_menu.req */
+        if (g_power_sig || (now - last_pwr_watch >= 120u)) {
+            last_pwr_watch = now;
+            if (g_power_sig || access(DLIIIV_POWER_REQ, F_OK) == 0) {
+                g_power_sig = 0;
+                if (access(DLIIIV_POWER_REQ, F_OK) == 0) unlink(DLIIIV_POWER_REQ);
+                if (!app->power_menu) {
+                    sys_refresh_status(&app->sys, false);
+                    app->power_menu = true;
+                    app->power_from_game = false;
+                    app->power_from_frozen = false;
+                    app->power_sel = 0;
+                    app->power_anim = 0.0f;
+                }
+            }
+        }
+#endif
 
         /* Sync UI when external hotkey daemon (FN+L3 / FN+R3) updates /etc/r36ux_rgb.conf */
         if (now - last_rgb_watch >= 200u) {
@@ -1129,6 +1318,9 @@ int main(int argc, char **argv) {
     }
 
     rgb_hw_release_preview();
+#ifndef _WIN32
+    if (!app->power_only_mode) unlink(DLIIIV_OS_PID);
+#endif
     media_shutdown(&app->media);
     lib_free(&app->lib);
     ui_shutdown();

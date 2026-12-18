@@ -334,6 +334,123 @@ void media_init(MediaState *ms) {
     ms->cur_track = -1;
 }
 
+#define MEDIA_CACHE_MAGIC   0x444C4D43u
+#define MEDIA_CACHE_VERSION 1u
+
+typedef struct {
+    uint32_t magic;
+    uint32_t version;
+    int32_t  track_count;
+    int32_t  movie_count;
+    uint32_t track_sz;
+    uint32_t movie_sz;
+    uint64_t fingerprint;
+} MediaCacheHdr;
+
+static uint64_t compute_media_fingerprint(void) {
+    static const char *dirs[] = {
+        "/roms/music", "/roms2/music", "/roms/BGM", "/roms/bgmusic",
+        "/roms/movies", "/roms2/movies", "/roms/videos", "/roms/mplayer", NULL
+    };
+    uint64_t h = 14695981039346656037ULL;
+#ifndef _WIN32
+    for (int i = 0; dirs[i]; i++) {
+        struct stat st;
+        uint64_t pair[2] = {0x517cc1b727220a95ULL, 0};
+        if (stat(dirs[i], &st) == 0) {
+            pair[0] = (uint64_t)st.st_mtime;
+            pair[1] = (uint64_t)st.st_size;
+        }
+        const uint8_t *p = (const uint8_t *)pair;
+        for (size_t b = 0; b < sizeof(pair); b++) {
+            h ^= p[b];
+            h *= 1099511628211ULL;
+        }
+    }
+#else
+    (void)dirs;
+#endif
+    return h;
+}
+
+bool media_load_cache(MediaState *ms) {
+#ifdef _WIN32
+    (void)ms;
+    return false;
+#else
+    if (!ms) return false;
+    char path[256];
+    snprintf(path, sizeof(path), "%s/media_cache_v1.bin", DLIIIV_CONF_DIR);
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+
+    MediaCacheHdr hdr;
+    if (fread(&hdr, sizeof(hdr), 1, f) != 1 ||
+        hdr.magic != MEDIA_CACHE_MAGIC || hdr.version != MEDIA_CACHE_VERSION ||
+        hdr.track_sz != (uint32_t)sizeof(MusicTrack) ||
+        hdr.movie_sz != (uint32_t)sizeof(MovieEntry) ||
+        hdr.track_count < 0 || hdr.track_count > MAX_TRACKS ||
+        hdr.movie_count < 0 || hdr.movie_count > MAX_MOVIES ||
+        hdr.fingerprint != compute_media_fingerprint()) {
+        fclose(f);
+        return false;
+    }
+    if (hdr.track_count > 0 &&
+        fread(ms->tracks, sizeof(MusicTrack), (size_t)hdr.track_count, f) != (size_t)hdr.track_count) {
+        fclose(f);
+        return false;
+    }
+    if (hdr.movie_count > 0 &&
+        fread(ms->movies, sizeof(MovieEntry), (size_t)hdr.movie_count, f) != (size_t)hdr.movie_count) {
+        ms->track_count = 0;
+        fclose(f);
+        return false;
+    }
+    fclose(f);
+    ms->track_count = hdr.track_count;
+    ms->movie_count = hdr.movie_count;
+    if (ms->cur_track >= ms->track_count) ms->cur_track = -1;
+    g_th_next = 0;
+    return true;
+#endif
+}
+
+void media_save_cache(const MediaState *ms) {
+#ifndef _WIN32
+    if (!ms) return;
+    mkdir("/home/ark/.config", 0755);
+    mkdir(DLIIIV_CONF_DIR, 0755);
+    char dst[256], tmp[264];
+    snprintf(dst, sizeof(dst), "%s/media_cache_v1.bin", DLIIIV_CONF_DIR);
+    snprintf(tmp, sizeof(tmp), "%s/media_cache_v1.bin.tmp", DLIIIV_CONF_DIR);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return;
+
+    MediaCacheHdr hdr;
+    memset(&hdr, 0, sizeof(hdr));
+    hdr.magic = MEDIA_CACHE_MAGIC;
+    hdr.version = MEDIA_CACHE_VERSION;
+    hdr.track_count = ms->track_count;
+    hdr.movie_count = ms->movie_count;
+    hdr.track_sz = (uint32_t)sizeof(MusicTrack);
+    hdr.movie_sz = (uint32_t)sizeof(MovieEntry);
+    hdr.fingerprint = compute_media_fingerprint();
+
+    bool ok = (fwrite(&hdr, sizeof(hdr), 1, f) == 1);
+    if (ok && ms->track_count > 0) {
+        ok = (fwrite(ms->tracks, sizeof(MusicTrack), (size_t)ms->track_count, f) == (size_t)ms->track_count);
+    }
+    if (ok && ms->movie_count > 0) {
+        ok = (fwrite(ms->movies, sizeof(MovieEntry), (size_t)ms->movie_count, f) == (size_t)ms->movie_count);
+    }
+    if (fclose(f) != 0) ok = false;
+    if (ok) rename(tmp, dst);
+    else unlink(tmp);
+#else
+    (void)ms;
+#endif
+}
+
 void media_scan(MediaState *ms) {
     ms->track_count = 0;
     ms->movie_count = 0;
@@ -347,6 +464,7 @@ void media_scan(MediaState *ms) {
     const char *vdirs[] = {"/roms/movies", "/roms2/movies", "/roms/videos", "/roms/mplayer", NULL};
     for (int i = 0; vdirs[i]; i++) scan_movie_dir(ms, vdirs[i]);
     if (ms->cur_track >= ms->track_count) ms->cur_track = -1;
+    media_save_cache(ms);
 }
 
 static void kill_ffmpeg_pipe(void) {
@@ -565,15 +683,17 @@ int media_active_lrc_index(const MediaState *ms) {
     return idx;
 }
 
-void media_launch_movie(MediaState *ms, int idx, const RgbConfig *rgb_cfg) {
-    if (idx < 0 || idx >= ms->movie_count) return;
+bool media_launch_movie(MediaState *ms, int idx, const RgbConfig *rgb_cfg) {
+    if (idx < 0 || idx >= ms->movie_count) return false;
     media_stop_music(ms);
 #ifndef _WIN32
+    unlink(DLIIIV_POWER_REQ);
     const MovieEntry *mv = &ms->movies[idx];
     ui_suspend_video();
 
     pid_t pid = fork();
     if (pid == 0) {
+        setpgid(0, 0);
         char *argv[] = {
             "/usr/local/bin/mediaplayer.sh",
             (char *)mv->file_path,
@@ -583,14 +703,26 @@ void media_launch_movie(MediaState *ms, int idx, const RgbConfig *rgb_cfg) {
         execv("/usr/local/bin/mediaplayer.sh", argv);
         _exit(127);
     } else if (pid > 0) {
+        FILE *af = fopen(DLIIIV_ACTIVE_GAME_INFO, "w");
+        if (af) {
+            fprintf(af, "pid=%d\npgid=%d\nkind=movie\nname=%s\n", (int)pid, (int)pid, mv->title);
+            fclose(af);
+            chmod(DLIIIV_ACTIVE_GAME_INFO, 0666);
+        }
         int st = 0;
-        waitpid(pid, &st, 0);
+        while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+        unlink(DLIIIV_ACTIVE_GAME_INFO);
     }
+
+    bool power_req = (access(DLIIIV_POWER_REQ, F_OK) == 0);
+    if (power_req) unlink(DLIIIV_POWER_REQ);
 
     rgb_notify_daemon_reload(rgb_cfg);
     ui_resume_video();
+    return power_req;
 #else
     (void)rgb_cfg;
+    return false;
 #endif
 }
 

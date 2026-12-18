@@ -1217,3 +1217,82 @@ void sys_poweroff_now(void) {
     if (system("/opt/dliiiv/dliiiv-rgb --off 2>/dev/null; sync; sudo poweroff") != 0) {}
 #endif
 }
+
+void sys_suspend_now(void) {
+#ifndef _WIN32
+    sys_bg_flush();
+    rgb_hw_release_preview();
+    if (system("/opt/dliiiv/dliiiv-rgb --off 2>/dev/null; sync; sudo systemctl suspend 2>/dev/null || (echo mem | sudo tee /sys/power/state >/dev/null 2>&1)") != 0) {}
+#endif
+}
+
+void sys_cleanup_before_reload(void) {
+#ifndef _WIN32
+    if (system("sudo pkill -9 -f gptokeyb 2>/dev/null || true; sync; echo 1 | sudo tee /proc/sys/vm/drop_caches >/dev/null 2>&1 || true") != 0) {}
+#endif
+}
+
+void sys_classify_game_exit(const char *sys_id, int raw_exit_code, int term_sig,
+                            double elapsed_sec, bool frozen_flag, bool power_req,
+                            const char *err_snippet, GameExitInfo *out) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    out->exit_code = raw_exit_code;
+    out->term_sig = term_sig;
+    out->elapsed_sec = elapsed_sec;
+    out->was_frozen = frozen_flag;
+    out->power_menu_req = power_req;
+
+    if (power_req) {
+        snprintf(out->reason, sizeof(out->reason), "Paused by Power Menu");
+        return;
+    }
+
+    if (frozen_flag) {
+        out->had_issue = true;
+        snprintf(out->reason, sizeof(out->reason), "Game stopped responding and was safely recovered");
+    } else {
+        int sig = term_sig;
+        if (sig == 0 && raw_exit_code >= 129 && raw_exit_code <= 160) {
+            sig = raw_exit_code - 128;
+        }
+        if (sig > 0 && sig != 2 && sig != 15) {
+            out->had_issue = true;
+            out->term_sig = sig;
+            if (sig == 11) {
+                snprintf(out->reason, sizeof(out->reason), "Game crashed unexpectedly (memory error)");
+            } else if (sig == 9) {
+                snprintf(out->reason, sizeof(out->reason), "Game ran out of memory or was force-stopped");
+            } else if (sig == 6) {
+                snprintf(out->reason, sizeof(out->reason), "Game crashed unexpectedly (abort)");
+            } else if (sig == 4 || sig == 7 || sig == 8) {
+                snprintf(out->reason, sizeof(out->reason), "Game crashed (system fault)");
+            } else {
+                snprintf(out->reason, sizeof(out->reason), "Game terminated unexpectedly (signal %d)", sig);
+            }
+        } else if (raw_exit_code != 0 && raw_exit_code != 130 && raw_exit_code != 143) {
+            out->had_issue = true;
+            if (raw_exit_code == 127) {
+                snprintf(out->reason, sizeof(out->reason), "Missing emulator, library, or launch file");
+            } else {
+                snprintf(out->reason, sizeof(out->reason), "Game closed with error code %d", raw_exit_code);
+            }
+        } else if (elapsed_sec >= 0.0 && elapsed_sec < 2.5 && (!sys_id || strcmp(sys_id, "tools") != 0)) {
+            out->had_issue = true;
+            snprintf(out->reason, sizeof(out->reason), "Game closed immediately (%.1fs) - possible launch issue", elapsed_sec);
+        } else {
+            snprintf(out->reason, sizeof(out->reason), "Closed normally");
+        }
+    }
+
+    if (err_snippet && err_snippet[0]) {
+        const char *p = err_snippet;
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+        snprintf(out->detail, sizeof(out->detail), "%s", p);
+        size_t n = strlen(out->detail);
+        while (n > 0 && (out->detail[n - 1] == '\r' || out->detail[n - 1] == '\n' ||
+                         out->detail[n - 1] == ' ' || out->detail[n - 1] == '\t')) {
+            out->detail[--n] = '\0';
+        }
+    }
+}

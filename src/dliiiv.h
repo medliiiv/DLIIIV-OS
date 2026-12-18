@@ -19,6 +19,11 @@
 #define DLIIIV_RGB_ENERGY       "/dev/shm/dliiiv_rgb_energy"
 #define DLIIIV_RGB_HOTKEY_PID   "/run/r36ux_rgb_hotkey.pid"
 #define DLIIIV_USE_ES_FLAG      "/opt/dliiiv/.use_emulationstation"
+#define DLIIIV_OS_PID           "/run/dliiiv_os.pid"
+#define DLIIIV_POWER_REQ        "/run/dliiiv_power_menu.req"
+#define DLIIIV_ACTIVE_GAME_INFO "/run/dliiiv_active_game.info"
+#define DLIIIV_GAME_FROZEN_FLAG "/run/dliiiv_game_frozen"
+#define DLIIIV_LAST_GAME_ERR    "/tmp/dliiiv_last_game.err"
 
 #define MAX_SYSTEMS         96
 #define MAX_GAMES           24576
@@ -289,6 +294,23 @@ bool sys_wifi_disconnect(SysStatus *st);
 void sys_switch_to_es(bool enable);
 void sys_reboot_now(void);
 void sys_poweroff_now(void);
+void sys_suspend_now(void);
+void sys_cleanup_before_reload(void);
+
+typedef struct {
+    int    exit_code;
+    int    term_sig;
+    double elapsed_sec;
+    bool   had_issue;
+    bool   was_frozen;
+    bool   power_menu_req;
+    char   reason[128];
+    char   detail[160];
+} GameExitInfo;
+
+void sys_classify_game_exit(const char *sys_id, int raw_exit_code, int term_sig,
+                            double elapsed_sec, bool frozen_flag, bool power_req,
+                            const char *err_snippet, GameExitInfo *out);
 
 /* ---------- Games & Ports Library ---------- */
 typedef struct {
@@ -339,10 +361,13 @@ typedef struct {
 
 void lib_init(GameLibrary *lib);
 void lib_free(GameLibrary *lib);
+bool lib_load_cache(GameLibrary *lib);
+void lib_save_cache(const GameLibrary *lib);
+void lib_invalidate_cache(void);
 void lib_scan_all(GameLibrary *lib);
 int  lib_get_visible(GameLibrary *lib, int sys_idx, bool fav_only);
 void lib_toggle_favorite(GameLibrary *lib, int game_idx);
-void lib_launch_game(GameLibrary *lib, int game_idx, const RgbConfig *rgb_cfg);
+int  lib_launch_game(GameLibrary *lib, int game_idx, const RgbConfig *rgb_cfg, GameExitInfo *out_info);
 
 /* ---------- Music (.lrc Lyrics) & Movie Theater ---------- */
 typedef struct {
@@ -389,6 +414,8 @@ typedef struct {
 } MediaState;
 
 void media_init(MediaState *ms);
+bool media_load_cache(MediaState *ms);
+void media_save_cache(const MediaState *ms);
 void media_scan(MediaState *ms);
 void media_play_track(MediaState *ms, int idx);
 void media_toggle_pause(MediaState *ms);
@@ -398,7 +425,7 @@ void media_next_track(MediaState *ms, int dir);
 void media_tick(MediaState *ms, double dt_sec);
 int  media_active_lrc_index(const MediaState *ms);
 void media_ensure_next_movie_thumb(MediaState *ms);
-void media_launch_movie(MediaState *ms, int idx, const RgbConfig *rgb_cfg);
+bool media_launch_movie(MediaState *ms, int idx, const RgbConfig *rgb_cfg);
 void media_shutdown(MediaState *ms);
 
 /* ---------- Main App State & UI Views ---------- */
@@ -470,6 +497,18 @@ typedef struct {
     float         sys_scroll;
     bool          confirm_modal;
     int           confirm_action; /* 1=ES, 2=Reboot, 3=Shutdown */
+    bool          power_menu;
+    bool          power_from_game;
+    bool          power_from_frozen;
+    int           power_last_game_idx;
+    int           power_sel;      /* 0..5 in 2x3 splash card grid */
+    float         power_anim;
+    bool          power_only_mode;
+    bool          crash_modal;
+    int           crash_game_idx;
+    int           crash_sel;      /* 0 = "Yea", 1 = "Naah" */
+    float         crash_anim;
+    GameExitInfo  crash_info;
     int           wifi_modal;     /* 0=Closed, 1=Network List, 2=Password Keyboard */
     WifiNet     wifi_nets[MAX_WIFI_NETS];
     int         wifi_count;

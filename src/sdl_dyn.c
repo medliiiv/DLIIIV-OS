@@ -11,6 +11,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <sys/stat.h>
 #endif
 
 #define STB_IMAGE_IMPLEMENTATION
@@ -193,7 +194,16 @@ typedef struct {
     BakedGlyph   glyphs[TOTAL_GLYPHS];
 } FontFace;
 
-static FontFace g_fonts[FONT_COUNT];
+typedef struct {
+    uint32_t   atlas_w, atlas_h;
+    float      size_px, ascent, descent, line_gap;
+    BakedGlyph glyphs[TOTAL_GLYPHS];
+    uint8_t   *alpha;
+} FontCacheSlot;
+
+static FontFace      g_fonts[FONT_COUNT];
+static FontCacheSlot g_font_cache[FONT_COUNT];
+static bool          g_font_cache_ready = false;
 
 static int find_glyph_index(uint32_t cp) {
     if (cp >= 32 && cp <= 126) return (int)(cp - 32);
@@ -244,42 +254,27 @@ static uint8_t *load_file_bytes(const char *path, size_t *out_sz) {
     return buf;
 }
 
-static bool bake_one_font(FontFace *ff, const char *pri_path, const char *fb_path, float px, int atlas_h) {
-    memset(ff, 0, sizeof(*ff));
-    ff->size_px = px;
-    ff->atlas_w = 512;
-    ff->atlas_h = atlas_h;
-
-    size_t sz_pri = 0, sz_fb = 0;
-    uint8_t *ttf_pri = load_file_bytes(pri_path, &sz_pri);
-    uint8_t *ttf_fb  = load_file_bytes(fb_path, &sz_fb);
-    if (!ttf_pri) {
-        ttf_pri = ttf_fb;
-        sz_pri = sz_fb;
-        ttf_fb = NULL;
-    }
+static bool bake_one_font_buf(FontCacheSlot *fc, const uint8_t *ttf_pri, const uint8_t *ttf_fb,
+                              float px, int atlas_h) {
+    memset(fc, 0, sizeof(*fc));
+    fc->size_px = px;
+    fc->atlas_w = 512;
+    fc->atlas_h = (uint32_t)atlas_h;
     if (!ttf_pri) return false;
 
     stbtt_fontinfo info_pri, info_fb;
-    if (!stbtt_InitFont(&info_pri, ttf_pri, 0)) {
-        free(ttf_pri); free(ttf_fb);
-        return false;
-    }
+    if (!stbtt_InitFont(&info_pri, ttf_pri, 0)) return false;
     bool has_fb = (ttf_fb && stbtt_InitFont(&info_fb, ttf_fb, 0));
 
     float scale = stbtt_ScaleForPixelHeight(&info_pri, px);
     int asc = 0, desc = 0, gap = 0;
     stbtt_GetFontVMetrics(&info_pri, &asc, &desc, &gap);
-    ff->ascent = asc * scale;
-    ff->descent = desc * scale;
-    ff->line_gap = gap * scale;
+    fc->ascent = asc * scale;
+    fc->descent = desc * scale;
+    fc->line_gap = gap * scale;
 
-    uint8_t *alpha = (uint8_t *)calloc((size_t)(ff->atlas_w * ff->atlas_h), 1);
-    uint8_t *rgba  = (uint8_t *)malloc((size_t)(ff->atlas_w * ff->atlas_h * 4));
-    if (!alpha || !rgba) {
-        free(alpha); free(rgba); free(ttf_pri); free(ttf_fb);
-        return false;
-    }
+    uint8_t *alpha = (uint8_t *)calloc((size_t)(fc->atlas_w * fc->atlas_h), 1);
+    if (!alpha) return false;
 
     int pri_cps[TOTAL_GLYPHS], fb_cps[TOTAL_GLYPHS];
     int pri_slot[TOTAL_GLYPHS], fb_slot[TOTAL_GLYPHS];
@@ -301,7 +296,7 @@ static bool bake_one_font(FontFace *ff, const char *pri_path, const char *fb_pat
     stbtt_packedchar p_pri[TOTAL_GLYPHS], p_fb[TOTAL_GLYPHS];
     memset(pchars, 0, sizeof(pchars));
 
-    stbtt_PackBegin(&pc, alpha, ff->atlas_w, ff->atlas_h, 0, 2, NULL);
+    stbtt_PackBegin(&pc, alpha, (int)fc->atlas_w, (int)fc->atlas_h, 0, 2, NULL);
     stbtt_PackSetOversampling(&pc, 2, 2);
     if (n_pri > 0) {
         stbtt_pack_range pr;
@@ -322,40 +317,190 @@ static bool bake_one_font(FontFace *ff, const char *pri_path, const char *fb_pat
         stbtt_PackFontRanges(&pc, ttf_fb, 0, &fr, 1);
     }
     stbtt_PackEnd(&pc);
-    free(ttf_pri);
-    free(ttf_fb);
 
     for (int i = 0; i < n_pri; i++) pchars[pri_slot[i]] = p_pri[i];
     for (int i = 0; i < n_fb; i++)  pchars[fb_slot[i]]  = p_fb[i];
 
     for (int i = 0; i < TOTAL_GLYPHS; i++) {
         stbtt_packedchar *b = &pchars[i];
-        ff->glyphs[i].x0 = (float)b->x0;
-        ff->glyphs[i].y0 = (float)b->y0;
-        ff->glyphs[i].x1 = (float)b->x1;
-        ff->glyphs[i].y1 = (float)b->y1;
-        ff->glyphs[i].xoff = b->xoff;
-        ff->glyphs[i].yoff = b->yoff;
-        ff->glyphs[i].xoff2 = b->xoff2;
-        ff->glyphs[i].yoff2 = b->yoff2;
-        ff->glyphs[i].xadvance = b->xadvance;
+        fc->glyphs[i].x0 = (float)b->x0;
+        fc->glyphs[i].y0 = (float)b->y0;
+        fc->glyphs[i].x1 = (float)b->x1;
+        fc->glyphs[i].y1 = (float)b->y1;
+        fc->glyphs[i].xoff = b->xoff;
+        fc->glyphs[i].yoff = b->yoff;
+        fc->glyphs[i].xoff2 = b->xoff2;
+        fc->glyphs[i].yoff2 = b->yoff2;
+        fc->glyphs[i].xadvance = b->xadvance;
     }
 
-    int px_cnt = ff->atlas_w * ff->atlas_h;
+    fc->alpha = alpha;
+    return true;
+}
+
+#define FONT_CACHE_MAGIC   0x444C4643u
+#define FONT_CACHE_VERSION 1u
+
+typedef struct {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t font_count;
+    uint32_t glyph_count;
+    uint64_t pri_sz;
+    uint64_t pri_mt;
+    uint64_t fb_sz;
+    uint64_t fb_mt;
+} FontCacheHdr;
+
+typedef struct {
+    uint32_t   atlas_w, atlas_h;
+    float      size_px, ascent, descent, line_gap;
+    BakedGlyph glyphs[TOTAL_GLYPHS];
+} FontCacheDiskSlot;
+
+static void get_file_sig(const char *path, uint64_t *out_sz, uint64_t *out_mt) {
+    *out_sz = 0;
+    *out_mt = 0;
+#ifndef _WIN32
+    struct stat st;
+    if (path && stat(path, &st) == 0) {
+        *out_sz = (uint64_t)st.st_size;
+        *out_mt = (uint64_t)st.st_mtime;
+    }
+#else
+    (void)path;
+#endif
+}
+
+static bool load_font_cache_disk(const char *pri_path, const char *fb_path) {
+#ifdef _WIN32
+    (void)pri_path; (void)fb_path;
+    return false;
+#else
+    char path[256];
+    snprintf(path, sizeof(path), "%s/font_cache_v1.bin", DLIIIV_CONF_DIR);
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+
+    FontCacheHdr hdr;
+    if (fread(&hdr, sizeof(hdr), 1, f) != 1 ||
+        hdr.magic != FONT_CACHE_MAGIC || hdr.version != FONT_CACHE_VERSION ||
+        hdr.font_count != FONT_COUNT || hdr.glyph_count != TOTAL_GLYPHS) {
+        fclose(f);
+        return false;
+    }
+    uint64_t psz = 0, pmt = 0, fsz = 0, fmt = 0;
+    get_file_sig(pri_path, &psz, &pmt);
+    get_file_sig(fb_path, &fsz, &fmt);
+    if (hdr.pri_sz != psz || hdr.pri_mt != pmt || hdr.fb_sz != fsz || hdr.fb_mt != fmt) {
+        fclose(f);
+        return false;
+    }
+
+    bool ok = true;
+    for (int i = 0; i < FONT_COUNT; i++) {
+        FontCacheDiskSlot ds;
+        if (fread(&ds, sizeof(ds), 1, f) != 1 || ds.atlas_w != 512 || (ds.atlas_h != 256 && ds.atlas_h != 512)) {
+            ok = false;
+            break;
+        }
+        size_t abytes = (size_t)ds.atlas_w * (size_t)ds.atlas_h;
+        uint8_t *abuf = (uint8_t *)malloc(abytes);
+        if (!abuf || fread(abuf, 1, abytes, f) != abytes) {
+            free(abuf);
+            ok = false;
+            break;
+        }
+        g_font_cache[i].atlas_w = ds.atlas_w;
+        g_font_cache[i].atlas_h = ds.atlas_h;
+        g_font_cache[i].size_px = ds.size_px;
+        g_font_cache[i].ascent = ds.ascent;
+        g_font_cache[i].descent = ds.descent;
+        g_font_cache[i].line_gap = ds.line_gap;
+        memcpy(g_font_cache[i].glyphs, ds.glyphs, sizeof(ds.glyphs));
+        g_font_cache[i].alpha = abuf;
+    }
+    fclose(f);
+
+    if (!ok) {
+        for (int i = 0; i < FONT_COUNT; i++) {
+            free(g_font_cache[i].alpha);
+            memset(&g_font_cache[i], 0, sizeof(g_font_cache[i]));
+        }
+        return false;
+    }
+    g_font_cache_ready = true;
+    return true;
+#endif
+}
+
+static void save_font_cache_disk(const char *pri_path, const char *fb_path) {
+#ifndef _WIN32
+    mkdir("/home/ark/.config", 0755);
+    mkdir(DLIIIV_CONF_DIR, 0755);
+    char tmp[264], dst[256];
+    snprintf(dst, sizeof(dst), "%s/font_cache_v1.bin", DLIIIV_CONF_DIR);
+    snprintf(tmp, sizeof(tmp), "%s/font_cache_v1.bin.tmp", DLIIIV_CONF_DIR);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return;
+
+    FontCacheHdr hdr;
+    memset(&hdr, 0, sizeof(hdr));
+    hdr.magic = FONT_CACHE_MAGIC;
+    hdr.version = FONT_CACHE_VERSION;
+    hdr.font_count = FONT_COUNT;
+    hdr.glyph_count = TOTAL_GLYPHS;
+    get_file_sig(pri_path, &hdr.pri_sz, &hdr.pri_mt);
+    get_file_sig(fb_path, &hdr.fb_sz, &hdr.fb_mt);
+
+    bool ok = (fwrite(&hdr, sizeof(hdr), 1, f) == 1);
+    for (int i = 0; i < FONT_COUNT && ok; i++) {
+        FontCacheDiskSlot ds;
+        ds.atlas_w = g_font_cache[i].atlas_w;
+        ds.atlas_h = g_font_cache[i].atlas_h;
+        ds.size_px = g_font_cache[i].size_px;
+        ds.ascent = g_font_cache[i].ascent;
+        ds.descent = g_font_cache[i].descent;
+        ds.line_gap = g_font_cache[i].line_gap;
+        memcpy(ds.glyphs, g_font_cache[i].glyphs, sizeof(ds.glyphs));
+        size_t abytes = (size_t)ds.atlas_w * (size_t)ds.atlas_h;
+        if (fwrite(&ds, sizeof(ds), 1, f) != 1 || !g_font_cache[i].alpha ||
+            fwrite(g_font_cache[i].alpha, 1, abytes, f) != abytes) {
+            ok = false;
+        }
+    }
+    if (fclose(f) != 0) ok = false;
+    if (ok) rename(tmp, dst);
+    else unlink(tmp);
+#else
+    (void)pri_path; (void)fb_path;
+#endif
+}
+
+static bool upload_font_from_cache(FontFace *ff, const FontCacheSlot *fc) {
+    memset(ff, 0, sizeof(*ff));
+    if (!fc->alpha || fc->atlas_w == 0 || fc->atlas_h == 0) return false;
+    int px_cnt = (int)(fc->atlas_w * fc->atlas_h);
+    uint8_t *rgba = (uint8_t *)malloc((size_t)px_cnt * 4);
+    if (!rgba) return false;
     for (int i = 0; i < px_cnt; i++) {
         rgba[i * 4 + 0] = 255;
         rgba[i * 4 + 1] = 255;
         rgba[i * 4 + 2] = 255;
-        rgba[i * 4 + 3] = alpha[i];
+        rgba[i * 4 + 3] = fc->alpha[i];
     }
-
+    ff->atlas_w = (int)fc->atlas_w;
+    ff->atlas_h = (int)fc->atlas_h;
+    ff->size_px = fc->size_px;
+    ff->ascent = fc->ascent;
+    ff->descent = fc->descent;
+    ff->line_gap = fc->line_gap;
+    memcpy(ff->glyphs, fc->glyphs, sizeof(ff->glyphs));
     ff->tex = S.CreateTexture(g_ren, DL_SDL_PIXEL_ABGR8888, DL_SDL_TEX_STATIC, ff->atlas_w, ff->atlas_h);
     if (ff->tex) {
         S.UpdateTexture(ff->tex, NULL, rgba, ff->atlas_w * 4);
         S.SetTextureBlendMode(ff->tex, DL_SDL_BLEND_BLEND);
     }
-
-    free(alpha);
     free(rgba);
     return ff->tex != NULL;
 }
@@ -366,12 +511,32 @@ static void init_fonts(void) {
     snprintf(p_vcr,  sizeof(p_vcr),  "%s/VCR_OSD_MONO.ttf", dir);
     snprintf(p_mono, sizeof(p_mono), "%s/JetBrainsMono-SemiBold.ttf", dir);
 
-    bake_one_font(&g_fonts[FONT_BODY],  p_vcr, p_mono, 15.0f, 256);
-    bake_one_font(&g_fonts[FONT_MED],   p_vcr, p_mono, 16.0f, 256);
-    bake_one_font(&g_fonts[FONT_TITLE], p_vcr, p_mono, 21.0f, 512);
-    bake_one_font(&g_fonts[FONT_HERO],  p_vcr, p_mono, 30.0f, 512);
-    bake_one_font(&g_fonts[FONT_MONO],  p_vcr, p_mono, 14.0f, 256);
-    bake_one_font(&g_fonts[FONT_SMALL], p_vcr, p_mono, 13.0f, 256);
+    if (!g_font_cache_ready && !load_font_cache_disk(p_vcr, p_mono)) {
+        size_t sz_pri = 0, sz_fb = 0;
+        uint8_t *ttf_pri = load_file_bytes(p_vcr, &sz_pri);
+        uint8_t *ttf_fb  = load_file_bytes(p_mono, &sz_fb);
+        if (!ttf_pri) { ttf_pri = ttf_fb; ttf_fb = NULL; }
+        if (ttf_pri) {
+            static const float sizes[FONT_COUNT] = {15.0f, 16.0f, 21.0f, 30.0f, 14.0f, 13.0f};
+            static const int heights[FONT_COUNT] = {256, 256, 512, 512, 256, 256};
+            bool all_ok = true;
+            for (int i = 0; i < FONT_COUNT; i++) {
+                if (!bake_one_font_buf(&g_font_cache[i], ttf_pri, ttf_fb, sizes[i], heights[i])) {
+                    all_ok = false;
+                }
+            }
+            free(ttf_pri);
+            free(ttf_fb);
+            if (all_ok) {
+                g_font_cache_ready = true;
+                save_font_cache_disk(p_vcr, p_mono);
+            }
+        }
+    }
+
+    for (int i = 0; i < FONT_COUNT; i++) {
+        upload_font_from_cache(&g_fonts[i], &g_font_cache[i]);
+    }
 }
 
 static void destroy_fonts(void) {

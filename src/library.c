@@ -10,7 +10,11 @@
 
 #ifndef _WIN32
 #include <unistd.h>
+#include <fcntl.h>
 #include <dirent.h>
+#include <signal.h>
+#include <errno.h>
+#include <time.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #endif
@@ -496,6 +500,220 @@ static int cmp_sort_sys(const void *a, const void *b) {
     return strcasecmp(sa->sys.fullname, sb->sys.fullname);
 }
 
+static void populate_spotlight_if_empty(GameLibrary *lib) {
+    if (lib->recent_count == 0 && lib->port_sys_idx >= 0) {
+        const char *picks[] = {
+            "Grand Theft Auto San Andreas",
+            "Grand Theft Auto Vice City",
+            "Grand Theft Auto 3",
+            "Max Payne",
+            "Bully - Anniversary Edition",
+            "Half-Life",
+            "Stardew Valley",
+            "Celeste",
+            "Super Mario 64",
+            "Tomb Raider 1"
+        };
+        const SystemEntry *ps = &lib->systems[lib->port_sys_idx];
+        for (int p = 0; p < (int)(sizeof(picks)/sizeof(picks[0])) && lib->recent_count < 10; p++) {
+            for (int j = 0; j < ps->game_count; j++) {
+                int gi = ps->first_game + j;
+                if (strstr(lib->games[gi].name, picks[p]) != NULL) {
+                    lib->recents[lib->recent_count++] = gi;
+                    break;
+                }
+            }
+        }
+    }
+}
+
+#define LIB_CACHE_MAGIC   0x444C4943u
+#define LIB_CACHE_VERSION 1u
+
+typedef struct {
+    uint32_t magic;
+    uint32_t version;
+    int32_t  sys_count;
+    int32_t  game_count;
+    int32_t  port_sys_idx;
+    int32_t  sort_fav_first;
+    uint32_t sys_struct_sz;
+    uint32_t game_struct_sz;
+    uint64_t fingerprint;
+} LibCacheHdr;
+
+static uint64_t fnv1a64_bytes(uint64_t h, const void *data, size_t len) {
+    const uint8_t *p = (const uint8_t *)data;
+    for (size_t i = 0; i < len; i++) {
+        h ^= p[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static uint64_t hash_stat_path(uint64_t h, const char *path) {
+#ifndef _WIN32
+    struct stat st;
+    if (path && stat(path, &st) == 0) {
+        uint64_t pair[2] = {(uint64_t)st.st_mtime, (uint64_t)st.st_size};
+        h = fnv1a64_bytes(h, pair, sizeof(pair));
+    } else {
+        uint64_t miss = 0x9E3779B97F4A7C15ULL;
+        h = fnv1a64_bytes(h, &miss, sizeof(miss));
+    }
+#else
+    (void)path;
+#endif
+    return h;
+}
+
+static uint64_t compute_lib_fingerprint(const GameLibrary *lib) {
+    uint64_t h = 14695981039346656037ULL;
+    h = hash_stat_path(h, "/roms");
+    h = hash_stat_path(h, "/roms2");
+    for (int i = 0; i < lib->sys_count; i++) {
+        const char *rd = lib->systems[i].rom_dir;
+        h = hash_stat_path(h, rd);
+        char gl[300];
+        size_t dl = strlen(rd);
+        while (dl > 0 && rd[dl - 1] == '/') dl--;
+        snprintf(gl, sizeof(gl), "%.*s/gamelist.xml", (int)dl, rd);
+        h = hash_stat_path(h, gl);
+    }
+    return h;
+}
+
+void lib_invalidate_cache(void) {
+#ifndef _WIN32
+    char path[256];
+    snprintf(path, sizeof(path), "%s/lib_cache_v1.bin", DLIIIV_CONF_DIR);
+    unlink(path);
+#endif
+}
+
+bool lib_load_cache(GameLibrary *lib) {
+#ifdef _WIN32
+    (void)lib;
+    return false;
+#else
+    if (!lib) return false;
+    char path[256];
+    snprintf(path, sizeof(path), "%s/lib_cache_v1.bin", DLIIIV_CONF_DIR);
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+
+    LibCacheHdr hdr;
+    if (fread(&hdr, sizeof(hdr), 1, f) != 1 ||
+        hdr.magic != LIB_CACHE_MAGIC || hdr.version != LIB_CACHE_VERSION ||
+        hdr.sys_struct_sz != (uint32_t)sizeof(SystemEntry) ||
+        hdr.game_struct_sz != (uint32_t)sizeof(GameEntry) ||
+        hdr.sys_count <= 0 || hdr.sys_count > MAX_SYSTEMS ||
+        hdr.game_count <= 0 || hdr.game_count > MAX_GAMES ||
+        (hdr.sort_fav_first != 0) != lib->sort_fav_first) {
+        fclose(f);
+        return false;
+    }
+
+    if (fread(lib->systems, sizeof(SystemEntry), (size_t)hdr.sys_count, f) != (size_t)hdr.sys_count) {
+        lib->sys_count = 0;
+        fclose(f);
+        return false;
+    }
+    lib->sys_count = hdr.sys_count;
+    lib->port_sys_idx = hdr.port_sys_idx;
+
+    if (compute_lib_fingerprint(lib) != hdr.fingerprint) {
+        lib->sys_count = 0;
+        lib->port_sys_idx = -1;
+        fclose(f);
+        return false;
+    }
+
+    GameEntry *ng = (GameEntry *)realloc(lib->games, (size_t)hdr.game_count * sizeof(GameEntry));
+    if (!ng) {
+        lib->sys_count = 0;
+        lib->port_sys_idx = -1;
+        fclose(f);
+        return false;
+    }
+    lib->games = ng;
+    lib->game_cap = hdr.game_count;
+    if (fread(lib->games, sizeof(GameEntry), (size_t)hdr.game_count, f) != (size_t)hdr.game_count) {
+        lib->sys_count = 0;
+        lib->game_count = 0;
+        lib->port_sys_idx = -1;
+        fclose(f);
+        return false;
+    }
+    fclose(f);
+
+    lib->game_count = hdr.game_count;
+    lib->vis_sys_cached = -1;
+    lib->vis_count = 0;
+    lib->vis_gen++;
+    load_favorites_and_recents(lib);
+    populate_spotlight_if_empty(lib);
+    lib->scan_progress = 92;
+    snprintf(lib->scan_stage, sizeof(lib->scan_stage), "Library Cache Ready");
+    return true;
+#endif
+}
+
+void lib_save_cache(const GameLibrary *lib) {
+#ifndef _WIN32
+    if (!lib || lib->sys_count <= 0 || lib->game_count <= 0) return;
+    ensure_conf_dir();
+    char dst[256], tmp[264];
+    snprintf(dst, sizeof(dst), "%s/lib_cache_v1.bin", DLIIIV_CONF_DIR);
+    snprintf(tmp, sizeof(tmp), "%s/lib_cache_v1.bin.tmp", DLIIIV_CONF_DIR);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return;
+
+    LibCacheHdr hdr;
+    memset(&hdr, 0, sizeof(hdr));
+    hdr.magic = LIB_CACHE_MAGIC;
+    hdr.version = LIB_CACHE_VERSION;
+    hdr.sys_count = lib->sys_count;
+    hdr.game_count = lib->game_count;
+    hdr.port_sys_idx = lib->port_sys_idx;
+    hdr.sort_fav_first = lib->sort_fav_first ? 1 : 0;
+    hdr.sys_struct_sz = (uint32_t)sizeof(SystemEntry);
+    hdr.game_struct_sz = (uint32_t)sizeof(GameEntry);
+    hdr.fingerprint = compute_lib_fingerprint(lib);
+
+    bool ok = (fwrite(&hdr, sizeof(hdr), 1, f) == 1 &&
+               fwrite(lib->systems, sizeof(SystemEntry), (size_t)lib->sys_count, f) == (size_t)lib->sys_count &&
+               fwrite(lib->games, sizeof(GameEntry), (size_t)lib->game_count, f) == (size_t)lib->game_count);
+    if (fclose(f) != 0) ok = false;
+    if (ok) rename(tmp, dst);
+    else unlink(tmp);
+#else
+    (void)lib;
+#endif
+}
+
+static void extract_clean_err_line(const char *path, char *out, size_t cap) {
+    out[0] = '\0';
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    char line[256];
+    char last_good[160] = {0};
+    while (fgets(line, sizeof(line), f)) {
+        char *nl = strpbrk(line, "\r\n");
+        if (nl) *nl = '\0';
+        const char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p) continue;
+        if (strncmp(p, "ALSA lib", 8) == 0 || strstr(p, "libEGL warning") != NULL ||
+            strncmp(p, "[INFO]", 6) == 0 || strncmp(p, "MALI ", 5) == 0) {
+            continue;
+        }
+        snprintf(last_good, sizeof(last_good), "%s", p);
+    }
+    fclose(f);
+    if (last_good[0]) snprintf(out, cap, "%s", last_good);
+}
+
 void lib_scan_all(GameLibrary *lib) {
     lib->sys_count = 0;
     lib->game_count = 0;
@@ -602,39 +820,16 @@ void lib_scan_all(GameLibrary *lib) {
     lib->scan_progress = 88;
     snprintf(lib->scan_stage, sizeof(lib->scan_stage), "Loading Favorites & Spotlight...");
     load_favorites_and_recents(lib);
-
-    /* If user has no recents yet, populate Spotlight with signature curated ports */
-    if (lib->recent_count == 0 && lib->port_sys_idx >= 0) {
-        const char *picks[] = {
-            "Grand Theft Auto San Andreas",
-            "Grand Theft Auto Vice City",
-            "Grand Theft Auto 3",
-            "Max Payne",
-            "Bully - Anniversary Edition",
-            "Half-Life",
-            "Stardew Valley",
-            "Celeste",
-            "Super Mario 64",
-            "Tomb Raider 1"
-        };
-        const SystemEntry *ps = &lib->systems[lib->port_sys_idx];
-        for (int p = 0; p < (int)(sizeof(picks)/sizeof(picks[0])) && lib->recent_count < 10; p++) {
-            for (int j = 0; j < ps->game_count; j++) {
-                int gi = ps->first_game + j;
-                if (strstr(lib->games[gi].name, picks[p]) != NULL) {
-                    lib->recents[lib->recent_count++] = gi;
-                    break;
-                }
-            }
-        }
-    }
+    populate_spotlight_if_empty(lib);
+    lib_save_cache(lib);
 #else
     (void)lib;
 #endif
 }
 
-void lib_launch_game(GameLibrary *lib, int game_idx, const RgbConfig *rgb_cfg) {
-    if (game_idx < 0 || game_idx >= lib->game_count) return;
+int lib_launch_game(GameLibrary *lib, int game_idx, const RgbConfig *rgb_cfg, GameExitInfo *out_info) {
+    if (out_info) memset(out_info, 0, sizeof(*out_info));
+    if (game_idx < 0 || game_idx >= lib->game_count) return -1;
     GameEntry *g = &lib->games[game_idx];
     const SystemEntry *s = &lib->systems[g->sys_idx];
 
@@ -650,11 +845,21 @@ void lib_launch_game(GameLibrary *lib, int game_idx, const RgbConfig *rgb_cfg) {
     save_recents(lib);
 
 #ifndef _WIN32
+    unlink(DLIIIV_GAME_FROZEN_FLAG);
+    unlink(DLIIIV_POWER_REQ);
+    unlink(DLIIIV_LAST_GAME_ERR);
+
     sys_bg_flush();
     ui_suspend_video();
 
+    struct timespec ts0, ts1;
+    clock_gettime(CLOCK_MONOTONIC, &ts0);
+
+    int raw_code = 0;
+    int term_sig = 0;
     pid_t pid = fork();
     if (pid == 0) {
+        setpgid(0, 0);
         setenv("ALSOFT_DRIVERS", "alsa", 1);
         char *argv[] = {
             "/opt/dliiiv/run_rom.sh",
@@ -668,13 +873,56 @@ void lib_launch_game(GameLibrary *lib, int game_idx, const RgbConfig *rgb_cfg) {
         execv("/opt/dliiiv/run_rom.sh", argv);
         _exit(127);
     } else if (pid > 0) {
+        FILE *af = fopen(DLIIIV_ACTIVE_GAME_INFO, "w");
+        if (af) {
+            fprintf(af, "pid=%d\npgid=%d\nkind=game\nname=%s\n", (int)pid, (int)pid, g->name);
+            fclose(af);
+            chmod(DLIIIV_ACTIVE_GAME_INFO, 0666);
+        }
         int status = 0;
-        waitpid(pid, &status, 0);
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+        unlink(DLIIIV_ACTIVE_GAME_INFO);
+        if (WIFEXITED(status)) raw_code = WEXITSTATUS(status);
+        else if (WIFSIGNALED(status)) {
+            term_sig = WTERMSIG(status);
+            raw_code = 128 + term_sig;
+        }
+    }
+
+    clock_gettime(CLOCK_MONOTONIC, &ts1);
+    double elapsed = (ts1.tv_sec - ts0.tv_sec) + (ts1.tv_nsec - ts0.tv_nsec) * 1e-9;
+
+    bool power_req = false;
+    bool frozen_flag = false;
+    FILE *pf = fopen(DLIIIV_POWER_REQ, "r");
+    if (pf) {
+        power_req = true;
+        char line[64];
+        while (fgets(line, sizeof(line), pf)) {
+            if (strncmp(line, "frozen=1", 8) == 0) frozen_flag = true;
+        }
+        fclose(pf);
+        unlink(DLIIIV_POWER_REQ);
+    }
+    if (access(DLIIIV_GAME_FROZEN_FLAG, F_OK) == 0) {
+        frozen_flag = true;
+        unlink(DLIIIV_GAME_FROZEN_FLAG);
+    }
+
+    char err_line[160] = {0};
+    extract_clean_err_line(DLIIIV_LAST_GAME_ERR, err_line, sizeof(err_line));
+    unlink(DLIIIV_LAST_GAME_ERR);
+
+    if (out_info) {
+        sys_classify_game_exit(s->id, raw_code, term_sig, elapsed, frozen_flag, power_req, err_line, out_info);
     }
 
     rgb_notify_daemon_reload(rgb_cfg);
     ui_resume_video();
+    return raw_code;
 #else
     (void)s; (void)rgb_cfg;
+    if (out_info) sys_classify_game_exit("demo", 0, 0, 10.0, false, false, NULL, out_info);
+    return 0;
 #endif
 }

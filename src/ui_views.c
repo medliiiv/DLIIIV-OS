@@ -1629,6 +1629,186 @@ static void render_wifi_modal(AppState *app, Color ac1, Color ac2) {
     }
 }
 
+static void draw_obsidian_crest(int cx, int cy, int r, double t, float alpha_f, Color ac1, Color ac2);
+
+static void render_power_splash_menu(const AppState *app, Color ac1, Color ac2) {
+    float pa = ease_out_cubic(app->power_anim);
+    if (pa < 0.02f) return;
+    int dy = (int)lroundf((1.0f - pa) * 28.0f);
+
+    ui_fill_rect(0, 0, SCREEN_W, SCREEN_H, (Color){4, 6, 12, (uint8_t)(218.0f * pa)});
+    ui_draw_glow(280, 220 + dy, 320, scale_alpha(ac1, 0.24f * pa));
+    ui_draw_glow(744, 540 + dy, 320, scale_alpha(ac2, 0.22f * pa));
+
+    int px = 112, py = 72 + dy, pw = 800, ph = 624;
+    ui_fill_glass(px, py, pw, ph, 26, scale_alpha(C_GLASS_ALT, pa), scale_alpha(ac1, 0.72f * pa));
+
+    draw_obsidian_crest(px + 54, py + 52, 24, app->anim_t, pa, ac1, ac2);
+    ui_draw_text(FONT_HERO, px + 94, py + 28, scale_alpha(C_TEXT_PRI, pa), "POWER & SYSTEM MENU");
+
+    char ctx[140];
+    Color ctx_col = C_TEXT_SEC;
+    if (app->power_from_game && app->power_last_game_idx >= 0 && app->power_last_game_idx < app->lib.game_count) {
+        const char *gname = app->lib.games[app->power_last_game_idx].name;
+        snprintf(ctx, sizeof(ctx), "%s: %.46s", app->power_from_frozen ? "Recovered Frozen Game" : "Active Game", gname);
+        ctx_col = app->power_from_frozen ? C_GOLD : ac1;
+    } else {
+        snprintf(ctx, sizeof(ctx), "R36 Ultra X  •  Hold Power > 4s Anytime");
+    }
+    ui_draw_text_clip(FONT_MONO, px + 94, py + 64, 440, scale_alpha(ctx_col, pa), ctx);
+
+    char stat_s[48];
+    snprintf(stat_s, sizeof(stat_s), "%s%d%%  •  %d°C  •  %s",
+             app->sys.battery_charging ? "⚡" : "", app->sys.battery_pct,
+             app->sys.cpu_temp_c, app->sys.clock_str);
+    int sw = ui_text_width(FONT_SMALL, stat_s) + 18;
+    ui_fill_rrect(px + pw - 26 - sw, py + 34, sw, 28, 8, (Color){255, 255, 255, (uint8_t)(20.0f * pa)});
+    ui_draw_text(FONT_SMALL, px + pw - 26 - sw + 9, py + 41, scale_alpha(C_TEXT_PRI, pa), stat_s);
+
+    const char *icons[6], *titles[6], *subs[6];
+    Color cols[6];
+    int rgb_slot = app->power_from_game ? 5 : 4;
+    bool rgb_on = (app->rgb.style != RGB_STYLE_OFF);
+
+    if (app->power_from_game) {
+        icons[0] = "▶"; titles[0] = "RELOAD GAME";  subs[0] = "Restart cleanly";      cols[0] = ac1;
+        icons[1] = "■"; titles[1] = "HOME MENU";    subs[1] = "Exit to DLIIIV OS";    cols[1] = C_GREEN;
+        icons[2] = "•"; titles[2] = "SLEEP MODE";   subs[2] = "Instant standby";      cols[2] = ac2;
+        icons[3] = "→"; titles[3] = "RESTART";      subs[3] = "Reboot console";       cols[3] = C_GOLD;
+        icons[4] = "⚡"; titles[4] = "POWER OFF";   subs[4] = "Safe shutdown";        cols[4] = C_RED;
+        icons[5] = "★"; titles[5] = "RGB LIGHTS";   subs[5] = rgb_on ? "Currently ON" : "Currently OFF"; cols[5] = ac1;
+    } else {
+        icons[0] = "▶"; titles[0] = "RESUME";       subs[0] = "Back to DLIIIV OS";    cols[0] = ac1;
+        icons[1] = "•"; titles[1] = "SLEEP MODE";   subs[1] = "Instant standby";      cols[1] = ac2;
+        icons[2] = "→"; titles[2] = "RESTART";      subs[2] = "Reboot console";       cols[2] = C_GOLD;
+        icons[3] = "⚡"; titles[3] = "POWER OFF";   subs[3] = "Safe shutdown";        cols[3] = C_RED;
+        icons[4] = "★"; titles[4] = "RGB LIGHTS";   subs[4] = rgb_on ? "Currently ON" : "Currently OFF"; cols[4] = ac1;
+        icons[5] = "▲"; titles[5] = "LAUNCHER";     subs[5] = app->sys.use_es ? "Switch to DLIIIV" : "Switch to ES"; cols[5] = C_TEXT_SEC;
+    }
+
+    int gx0 = px + 30, gy0 = py + 114, cw = 236, ch = 146, gap_x = 16, gap_y = 16;
+    for (int i = 0; i < 6; i++) {
+        int c = i % 3, r = i / 3;
+        int cx = gx0 + c * (cw + gap_x);
+        int cy = gy0 + r * (ch + gap_y);
+        bool sel = (app->power_sel == i);
+        Color kc = cols[i];
+
+        if (sel) {
+            ui_draw_glow(cx + cw / 2, cy + ch / 2, 130, scale_alpha(kc, 0.34f * pa));
+        }
+        Color fill = sel ? (Color){kc.r, kc.g, kc.b, (uint8_t)(46.0f * pa)}
+                         : (Color){16, 22, 36, (uint8_t)(225.0f * pa)};
+        Color rim = sel ? scale_alpha(breath_border(kc, app->anim_t, 185, 255), pa)
+                        : scale_alpha(C_GLASS_RIM, pa);
+        ui_fill_glass(cx, cy, cw, ch, 18, fill, rim);
+
+        ui_fill_rrect(cx + 18, cy + 18, 42, 42, 12, (Color){kc.r, kc.g, kc.b, (uint8_t)((sel ? 82.0f : 36.0f) * pa)});
+        int iw = ui_text_width(FONT_TITLE, icons[i]);
+        ui_draw_text(FONT_TITLE, cx + 18 + (42 - iw) / 2, cy + 27, scale_alpha(sel ? C_TEXT_PRI : kc, pa), icons[i]);
+
+        if (i == rgb_slot) {
+            draw_ios_toggle(cx + cw - 70, cy + 26, 52, 26, rgb_on ? 1.0f : 0.0f, sel);
+        }
+
+        ui_draw_text_clip(FONT_TITLE, cx + 18, cy + 78, cw - 36, scale_alpha(C_TEXT_PRI, pa), titles[i]);
+        ui_draw_text_clip(FONT_BODY, cx + 18, cy + 110, cw - 36, scale_alpha(sel ? C_TEXT_PRI : C_TEXT_SEC, pa), subs[i]);
+    }
+
+    int bx = px + 30, by = py + 446, bw = pw - 60, bh = 58;
+    ui_fill_glass(bx, by, bw, bh, 16, (Color){14, 19, 32, (uint8_t)(230.0f * pa)}, scale_alpha(C_GLASS_RIM, pa));
+    ui_draw_text(FONT_MED, bx + 20, by + 19, scale_alpha(C_TEXT_PRI, pa), "DISPLAY BRIGHTNESS");
+    char br_s[16];
+    snprintf(br_s, sizeof(br_s), "%d%%", app->sys.brightness_pct);
+    ui_draw_text(FONT_MONO, bx + 220, by + 20, scale_alpha(ac1, pa), br_s);
+
+    int track_x = bx + 286, track_w = 340, track_y = by + 23;
+    ui_fill_rrect(track_x, track_y, track_w, 12, 6, (Color){255, 255, 255, (uint8_t)(28.0f * pa)});
+    int fill_w = (track_w * app->sys.brightness_pct) / 100;
+    if (fill_w < 12) fill_w = 12;
+    ui_fill_rrect(track_x, track_y, fill_w, 12, 6, scale_alpha(ac1, pa));
+    ui_draw_text(FONT_SMALL, bx + bw - 92, by + 21, scale_alpha(C_TEXT_SEC, pa), "L1- / R1+");
+
+    int lx = px + 72, ly = py + 544;
+    lx += draw_key_pill(lx, ly, "Stick/D-Pad", "Navigate", ac1);
+    lx += draw_key_pill(lx, ly, "A", "Confirm", ac1);
+    lx += draw_key_pill(lx, ly, "L1/R1", "Brightness", ac1);
+    draw_key_pill(lx, ly, "B", "Close", ac1);
+}
+
+static void render_crash_reload_modal(const AppState *app, Color ac1, Color ac2) {
+    (void)ac2;
+    float ca = ease_out_cubic(app->crash_anim);
+    if (ca < 0.02f) return;
+    int dy = (int)lroundf((1.0f - ca) * 24.0f);
+
+    Color wcol = app->crash_info.was_frozen ? C_GOLD : C_RED;
+    ui_fill_rect(0, 0, SCREEN_W, SCREEN_H, (Color){4, 6, 12, (uint8_t)(205.0f * ca)});
+    ui_draw_glow(512, 360 + dy, 300, scale_alpha(wcol, 0.25f * ca));
+
+    int mx = 172, my = 174 + dy, mw = 680, mh = 420;
+    ui_fill_glass(mx, my, mw, mh, 24, scale_alpha(C_GLASS_ALT, ca), scale_alpha(wcol, 0.85f * ca));
+
+    const char *badge = app->crash_info.was_frozen ? "GAME FROZE"
+                      : (app->crash_info.term_sig > 0 ? "GAME CRASHED" : "GAME ISSUE");
+    int badge_w = ui_text_width(FONT_MONO, badge) + 22;
+    ui_fill_rrect(mx + 28, my + 24, badge_w, 26, 8, (Color){wcol.r, wcol.g, wcol.b, (uint8_t)(48.0f * ca)});
+    ui_draw_rrect_border(mx + 28, my + 24, badge_w, 26, 8, scale_alpha(wcol, 0.85f * ca));
+    ui_draw_text(FONT_MONO, mx + 39, my + 29, scale_alpha(wcol, ca), badge);
+
+    const GameEntry *g = (app->crash_game_idx >= 0 && app->crash_game_idx < app->lib.game_count)
+                       ? &app->lib.games[app->crash_game_idx] : NULL;
+    int ax = mx + 28, ay = my + 68, aw = 136, ah = 176;
+    ui_fill_rrect(ax, ay, aw, ah, 12, (Color){10, 14, 24, (uint8_t)(235.0f * ca)});
+    draw_card_art(g ? g->img_path : "", ax + 6, ay + 6, aw - 12, ah - 12, 8, "★", app->anim_t, wcol, false);
+
+    int tx = ax + aw + 24, tw = mw - (tx - mx) - 28;
+    ui_draw_text_wrap(FONT_TITLE, tx, my + 68, tw, 2, 26, scale_alpha(C_TEXT_PRI, ca),
+                      g ? g->name : "Interrupted Title");
+    ui_draw_text_wrap(FONT_BODY, tx, my + 128, tw, 2, 21, scale_alpha(C_TEXT_SEC, ca),
+                      app->crash_info.reason[0] ? app->crash_info.reason : "Game exited unexpectedly");
+    if (app->crash_info.detail[0]) {
+        ui_draw_text_clip(FONT_SMALL, tx, my + 180, tw, scale_alpha(C_TEXT_DIM, ca), app->crash_info.detail);
+    }
+    ui_draw_text(FONT_MED, tx, my + 220, scale_alpha(C_TEXT_PRI, ca), "Want to reload this game?");
+
+    int bw = 276, bh = 62, by = my + 286;
+    int bx_yea  = mx + 44;
+    int bx_naah = mx + mw - 44 - bw;
+    bool sel_yea  = (app->crash_sel == 0);
+    bool sel_naah = (app->crash_sel != 0);
+
+    if (sel_yea) {
+        ui_draw_glow(bx_yea + bw / 2, by + bh / 2, 140, scale_alpha(ac1, 0.45f * ca));
+    }
+    Color y_bg  = sel_yea ? scale_alpha(ac1, ca) : (Color){20, 28, 44, (uint8_t)(235.0f * ca)};
+    Color y_rim = sel_yea ? scale_alpha(breath_border(C_TEXT_PRI, app->anim_t, 190, 255), ca) : scale_alpha(C_GLASS_RIM, ca);
+    ui_fill_glass(bx_yea, by, bw, bh, 14, y_bg, y_rim);
+    int ytw = ui_text_width(FONT_TITLE, "Yea");
+    ui_draw_text(FONT_TITLE, bx_yea + (bw - ytw) / 2, by + 11,
+                 scale_alpha(sel_yea ? (Color){8, 12, 20, 255} : C_TEXT_PRI, ca), "Yea");
+    const char *ysub = "Clean & Reload Game";
+    ui_draw_text(FONT_SMALL, bx_yea + (bw - ui_text_width(FONT_SMALL, ysub)) / 2, by + 39,
+                 scale_alpha(sel_yea ? (Color){14, 24, 38, 225} : C_TEXT_SEC, ca), ysub);
+
+    if (sel_naah) {
+        ui_draw_glow(bx_naah + bw / 2, by + bh / 2, 140, scale_alpha(C_RED, 0.35f * ca));
+    }
+    Color n_bg  = sel_naah ? scale_alpha(C_RED, ca) : (Color){20, 28, 44, (uint8_t)(235.0f * ca)};
+    Color n_rim = sel_naah ? scale_alpha(breath_border(C_TEXT_PRI, app->anim_t, 190, 255), ca) : scale_alpha(C_GLASS_RIM, ca);
+    ui_fill_glass(bx_naah, by, bw, bh, 14, n_bg, n_rim);
+    int ntw = ui_text_width(FONT_TITLE, "Naah");
+    ui_draw_text(FONT_TITLE, bx_naah + (bw - ntw) / 2, by + 11,
+                 scale_alpha(sel_naah ? (Color){8, 12, 20, 255} : C_TEXT_PRI, ca), "Naah");
+    const char *nsub = "Back to DLIIIV OS";
+    ui_draw_text(FONT_SMALL, bx_naah + (bw - ui_text_width(FONT_SMALL, nsub)) / 2, by + 39,
+                 scale_alpha(sel_naah ? (Color){24, 12, 16, 225} : C_TEXT_SEC, ca), nsub);
+
+    const char *tip = "Left / Right: Choose  •  A: Confirm  •  B: Naah";
+    ui_draw_text(FONT_SMALL, mx + (mw - ui_text_width(FONT_SMALL, tip)) / 2, my + mh - 36,
+                 scale_alpha(C_TEXT_SEC, ca), tip);
+}
+
 void ui_render_app(AppState *app) {
     bool snap = !app->toggles_inited;
     app->toggles_inited = true;
@@ -1655,6 +1835,12 @@ void ui_render_app(AppState *app) {
     bool modal_open = (app->wifi_modal > 0 || app->confirm_modal);
     app->modal_anim += ((modal_open ? 1.0f : 0.0f) - app->modal_anim) * 0.28f;
     if (fabsf((modal_open ? 1.0f : 0.0f) - app->modal_anim) < 0.01f) app->modal_anim = modal_open ? 1.0f : 0.0f;
+
+    app->power_anim += ((app->power_menu ? 1.0f : 0.0f) - app->power_anim) * 0.28f;
+    if (fabsf((app->power_menu ? 1.0f : 0.0f) - app->power_anim) < 0.01f) app->power_anim = app->power_menu ? 1.0f : 0.0f;
+
+    app->crash_anim += ((app->crash_modal ? 1.0f : 0.0f) - app->crash_anim) * 0.28f;
+    if (fabsf((app->crash_modal ? 1.0f : 0.0f) - app->crash_anim) < 0.01f) app->crash_anim = app->crash_modal ? 1.0f : 0.0f;
 
     bool toast_live = (app->toast[0] && ui_ticks() < app->toast_until);
     app->toast_anim += ((toast_live ? 1.0f : 0.0f) - app->toast_anim) * 0.26f;
@@ -1710,6 +1896,14 @@ void ui_render_app(AppState *app) {
         ui_draw_text(FONT_MED, 294 + (180 - ui_text_width(FONT_MED, "A : Confirm")) / 2, 429 + dy, (Color){8, 12, 20, 255}, "A : Confirm");
         ui_fill_rrect(494, 418 + dy, 180, 40, 10, (Color){255, 255, 255, 24});
         ui_draw_text(FONT_MED, 494 + (180 - ui_text_width(FONT_MED, "B : Cancel")) / 2, 429 + dy, C_TEXT_PRI, "B : Cancel");
+    }
+
+    /* Power Splash Menu & Game Crash/Freeze "Yea" / "Naah" Dialog */
+    if (app->power_menu || app->power_anim > 0.02f) {
+        render_power_splash_menu(app, ac1, ac2);
+    }
+    if (app->crash_modal || app->crash_anim > 0.02f) {
+        render_crash_reload_modal(app, ac1, ac2);
     }
 
     /* Animated Slide-Up Floating Glass Toast */
@@ -1796,7 +1990,7 @@ void ui_play_welcome_screen(AppState *app) {
     snprintf(p3, sizeof(p3), "%d Music  •  %d Cinema", app->media.track_count, app->media.movie_count);
 
     uint32_t t0 = ui_ticks();
-    const double total_s = 1.35;
+    const double total_s = 0.75;
     bool held[24] = {0}, pressed[24] = {0};
     float lx = 0, ly = 0, rx = 0, ry = 0;
 
