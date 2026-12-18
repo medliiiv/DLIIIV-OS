@@ -8,6 +8,12 @@
 #include <signal.h>
 #include <time.h>
 
+#ifndef _WIN32
+#include <pthread.h>
+#include <unistd.h>
+#include <fcntl.h>
+#endif
+
 static volatile sig_atomic_t g_quit = 0;
 
 static void on_sig(int sig) {
@@ -72,7 +78,11 @@ static int clampi(int v, int lo, int hi) {
 static void launch_selected_game(AppState *app, int game_idx) {
     if (game_idx < 0 || game_idx >= app->lib.game_count) return;
     media_stop_music(&app->media);
+    const GameEntry *g = &app->lib.games[game_idx];
+    const SystemEntry *s = &app->lib.systems[g->sys_idx];
+    ui_play_launch_anim(app, g->name, s->fullname, g->img_path);
     lib_launch_game(&app->lib, game_idx, &app->rgb);
+    app->resume_fade = 1.0f;
     sys_refresh_status(&app->sys, true);
 }
 
@@ -262,51 +272,67 @@ void ui_handle_input(AppState *app, const bool held[24], const bool pressed[24],
             int act = app->confirm_action;
             app->confirm_modal = false;
             if (act == 1) sys_switch_to_es(!app->sys.use_es);
-            else if (act == 2) sys_reboot_now();
-            else if (act == 3) sys_poweroff_now();
+            else if (act == 2) { ui_play_power_anim(app, true);  sys_reboot_now(); }
+            else if (act == 3) { ui_play_power_anim(app, false); sys_poweroff_now(); }
         }
         return;
     }
 
-    /* Global Tab Navigation */
+    /* Global Tab Navigation with smooth directional transitions */
     if (pressed[ACT_L1]) {
         if (app->tab == TAB_RGB) rgb_hw_release_preview();
         app->tab = (AppTab)((app->tab + TAB_COUNT - 1) % TAB_COUNT);
+        app->tab_slide_dir = -1;
+        app->tab_anim = 1.0f;
+        app->sel_pulse = 1.0f;
         return;
     }
     if (pressed[ACT_R1]) {
         if (app->tab == TAB_RGB) rgb_hw_release_preview();
         app->tab = (AppTab)((app->tab + 1) % TAB_COUNT);
+        app->tab_slide_dir = 1;
+        app->tab_anim = 1.0f;
+        app->sel_pulse = 1.0f;
         return;
     }
     if (pressed[ACT_SELECT] && app->tab != TAB_RGB) {
+        app->tab_slide_dir = (TAB_RGB > app->tab) ? 1 : -1;
         app->tab = TAB_RGB;
+        app->tab_anim = 1.0f;
+        app->sel_pulse = 1.0f;
         return;
     }
     if (pressed[ACT_START] && app->tab != TAB_SYSTEM) {
         if (app->tab == TAB_RGB) rgb_hw_release_preview();
+        app->tab_slide_dir = 1;
         app->tab = TAB_SYSTEM;
+        app->tab_anim = 1.0f;
+        app->sel_pulse = 1.0f;
         return;
     }
 
     switch (app->tab) {
         case TAB_HOME: {
             int strip_n = app->lib.recent_count > 12 ? 12 : app->lib.recent_count;
+            if (pressed[ACT_DOWN] || pressed[ACT_UP]) app->sel_pulse = 1.0f;
             if (pressed[ACT_DOWN]) app->home_row = 1;
             if (pressed[ACT_UP])   app->home_row = 0;
 
             if (app->home_row == 0 && strip_n > 0) {
-                if (pressed[ACT_LEFT] && app->home_recent_sel > 0) app->home_recent_sel--;
-                if (pressed[ACT_RIGHT] && app->home_recent_sel + 1 < strip_n) app->home_recent_sel++;
+                if (pressed[ACT_LEFT] && app->home_recent_sel > 0) { app->home_recent_sel--; app->hero_anim = 1.0f; app->sel_pulse = 1.0f; }
+                if (pressed[ACT_RIGHT] && app->home_recent_sel + 1 < strip_n) { app->home_recent_sel++; app->hero_anim = 1.0f; app->sel_pulse = 1.0f; }
                 if (pressed[ACT_A]) launch_selected_game(app, app->lib.recents[app->home_recent_sel]);
                 if (pressed[ACT_X]) {
                     lib_toggle_favorite(&app->lib, app->lib.recents[app->home_recent_sel]);
                     ui_set_toast(app, "Toggled Favorite", 1400);
                 }
             } else {
-                if (pressed[ACT_LEFT] && app->home_dock_sel > 0) app->home_dock_sel--;
-                if (pressed[ACT_RIGHT] && app->home_dock_sel < 3) app->home_dock_sel++;
+                if (pressed[ACT_LEFT] && app->home_dock_sel > 0) { app->home_dock_sel--; app->sel_pulse = 1.0f; }
+                if (pressed[ACT_RIGHT] && app->home_dock_sel < 3) { app->home_dock_sel++; app->sel_pulse = 1.0f; }
                 if (pressed[ACT_A]) {
+                    app->tab_slide_dir = 1;
+                    app->tab_anim = 1.0f;
+                    app->sel_pulse = 1.0f;
                     if (app->home_dock_sel == 0) app->tab = TAB_LIBRARY;
                     else if (app->home_dock_sel == 1) app->tab = TAB_RGB;
                     else if (app->home_dock_sel == 2) app->tab = TAB_MUSIC;
@@ -333,10 +359,10 @@ void ui_handle_input(AppState *app, const bool held[24], const bool pressed[24],
                 if (app->lib_game_sel >= vn) app->lib_game_sel = vn - 1;
 
                 if (app->lib_grid_mode) {
-                    if (pressed[ACT_LEFT])  app->lib_game_sel = clampi(app->lib_game_sel - 1, 0, vn - 1);
-                    if (pressed[ACT_RIGHT]) app->lib_game_sel = clampi(app->lib_game_sel + 1, 0, vn - 1);
-                    if (pressed[ACT_UP])    app->lib_game_sel = clampi(app->lib_game_sel - 3, 0, vn - 1);
-                    if (pressed[ACT_DOWN])  app->lib_game_sel = clampi(app->lib_game_sel + 3, 0, vn - 1);
+                    if (pressed[ACT_LEFT])  { app->lib_game_sel = clampi(app->lib_game_sel - 1, 0, vn - 1); app->sel_pulse = 1.0f; }
+                    if (pressed[ACT_RIGHT]) { app->lib_game_sel = clampi(app->lib_game_sel + 1, 0, vn - 1); app->sel_pulse = 1.0f; }
+                    if (pressed[ACT_UP])    { app->lib_game_sel = clampi(app->lib_game_sel - 3, 0, vn - 1); app->sel_pulse = 1.0f; }
+                    if (pressed[ACT_DOWN])  { app->lib_game_sel = clampi(app->lib_game_sel + 3, 0, vn - 1); app->sel_pulse = 1.0f; }
                 } else {
                     if (pressed[ACT_UP])   app->lib_game_sel = clampi(app->lib_game_sel - 1, 0, vn - 1);
                     if (pressed[ACT_DOWN]) app->lib_game_sel = clampi(app->lib_game_sel + 1, 0, vn - 1);
@@ -364,10 +390,10 @@ void ui_handle_input(AppState *app, const bool held[24], const bool pressed[24],
             const SystemEntry *ps = &app->lib.systems[app->lib.port_sys_idx];
             int pn = ps->game_count;
             if (pn <= 0) break;
-            if (pressed[ACT_LEFT])  app->port_sel = clampi(app->port_sel - 1, 0, pn - 1);
-            if (pressed[ACT_RIGHT]) app->port_sel = clampi(app->port_sel + 1, 0, pn - 1);
-            if (pressed[ACT_UP])    app->port_sel = clampi(app->port_sel - 3, 0, pn - 1);
-            if (pressed[ACT_DOWN])  app->port_sel = clampi(app->port_sel + 3, 0, pn - 1);
+            if (pressed[ACT_LEFT])  { app->port_sel = clampi(app->port_sel - 1, 0, pn - 1); app->sel_pulse = 1.0f; }
+            if (pressed[ACT_RIGHT]) { app->port_sel = clampi(app->port_sel + 1, 0, pn - 1); app->sel_pulse = 1.0f; }
+            if (pressed[ACT_UP])    { app->port_sel = clampi(app->port_sel - 3, 0, pn - 1); app->sel_pulse = 1.0f; }
+            if (pressed[ACT_DOWN])  { app->port_sel = clampi(app->port_sel + 3, 0, pn - 1); app->sel_pulse = 1.0f; }
             if (pressed[ACT_L2])    app->port_sel = clampi(app->port_sel - 6, 0, pn - 1);
             if (pressed[ACT_R2])    app->port_sel = clampi(app->port_sel + 6, 0, pn - 1);
             if (pressed[ACT_X]) {
@@ -569,12 +595,15 @@ void ui_handle_input(AppState *app, const bool held[24], const bool pressed[24],
                 ui_set_toast(app, "Media Folders Rescanned", 1600);
             }
             if (app->media.movie_count <= 0) break;
-            if (pressed[ACT_LEFT])  app->movie_sel = clampi(app->movie_sel - 1, 0, app->media.movie_count - 1);
-            if (pressed[ACT_RIGHT]) app->movie_sel = clampi(app->movie_sel + 1, 0, app->media.movie_count - 1);
-            if (pressed[ACT_UP])    app->movie_sel = clampi(app->movie_sel - 3, 0, app->media.movie_count - 1);
-            if (pressed[ACT_DOWN])  app->movie_sel = clampi(app->movie_sel + 3, 0, app->media.movie_count - 1);
+            if (pressed[ACT_LEFT])  { app->movie_sel = clampi(app->movie_sel - 1, 0, app->media.movie_count - 1); app->sel_pulse = 1.0f; }
+            if (pressed[ACT_RIGHT]) { app->movie_sel = clampi(app->movie_sel + 1, 0, app->media.movie_count - 1); app->sel_pulse = 1.0f; }
+            if (pressed[ACT_UP])    { app->movie_sel = clampi(app->movie_sel - 3, 0, app->media.movie_count - 1); app->sel_pulse = 1.0f; }
+            if (pressed[ACT_DOWN])  { app->movie_sel = clampi(app->movie_sel + 3, 0, app->media.movie_count - 1); app->sel_pulse = 1.0f; }
             if (pressed[ACT_A]) {
+                const MovieEntry *mv = &app->media.movies[app->movie_sel];
+                ui_play_launch_anim(app, mv->title, "DLIIIV Cinema  •  1024x768", mv->thumb_path);
                 media_launch_movie(&app->media, app->movie_sel, &app->rgb);
+                app->resume_fade = 1.0f;
                 sys_refresh_status(&app->sys, true);
             }
             break;
@@ -883,6 +912,25 @@ void ui_handle_input(AppState *app, const bool held[24], const bool pressed[24],
     }
 }
 
+#ifndef _WIN32
+typedef struct {
+    AppState *app;
+    volatile int done;
+} BootScanCtx;
+
+static void *boot_scan_thread_fn(void *arg) {
+    BootScanCtx *ctx = (BootScanCtx *)arg;
+    lib_scan_all(&ctx->app->lib);
+    ctx->app->lib.scan_progress = 93;
+    snprintf(ctx->app->lib.scan_stage, sizeof(ctx->app->lib.scan_stage), "Scanning Music & Cinema...");
+    media_scan(&ctx->app->media);
+    ctx->app->lib.scan_progress = 100;
+    snprintf(ctx->app->lib.scan_stage, sizeof(ctx->app->lib.scan_stage), "Console Ready");
+    ctx->done = 1;
+    return NULL;
+}
+#endif
+
 int main(int argc, char **argv) {
     signal(SIGTERM, on_sig);
     signal(SIGINT, on_sig);
@@ -921,6 +969,14 @@ int main(int argc, char **argv) {
     long rgb_mt = 0, rgb_ns = 0, rgb_sz = 0;
     rgb_config_changed_since(&rgb_mt, &rgb_ns, &rgb_sz);
 
+#ifndef _WIN32
+    /* Signal early framebuffer splash daemon that DLIIIV OS is taking DRM master */
+    {
+        int sfd = open("/run/dliiiv_os_starting", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+        if (sfd >= 0) close(sfd);
+    }
+#endif
+
     if (!ui_init()) {
         fprintf(stderr, "[dliiiv-os] Failed to initialize SDL2 KMSDRM video.\n");
         sys_bg_stop();
@@ -931,13 +987,41 @@ int main(int argc, char **argv) {
     ui_set_input_tuning(app->settings.deadzone_pct, app->settings.stick_sens_pct,
                         app->settings.btn_repeat_spd, app->uni_remap.phys_btn);
 
-    ui_draw_splash("Loading Console Libraries & Media...");
     sys_refresh_status(&app->sys, true);
     lib_init(&app->lib);
     app->lib.sort_fav_first = app->settings.sort_fav_first;
-    lib_scan_all(&app->lib);
     media_init(&app->media);
+
+#ifndef _WIN32
+    BootScanCtx scan_ctx = {app, 0};
+    pthread_t scan_th;
+    bool scan_threaded = (pthread_create(&scan_th, NULL, boot_scan_thread_fn, &scan_ctx) == 0);
+    if (!scan_threaded) {
+        lib_scan_all(&app->lib);
+        media_scan(&app->media);
+        scan_ctx.done = 1;
+    }
+    uint32_t load_t0 = ui_ticks();
+    Color lac1 = (app->rgb.style == RGB_STYLE_OFF || (app->rgb.r1 < 40 && app->rgb.g1 < 40 && app->rgb.b1 < 40))
+        ? (Color){0, 212, 255, 255} : (Color){app->rgb.r1, app->rgb.g1, app->rgb.b1, 255};
+    Color lac2 = (app->rgb.style == RGB_STYLE_OFF || (app->rgb.r2 < 40 && app->rgb.g2 < 40 && app->rgb.b2 < 40))
+        ? (Color){168, 64, 255, 255} : (Color){app->rgb.r2, app->rgb.g2, app->rgb.b2, 255};
+    while (!scan_ctx.done) {
+        double lt = (ui_ticks() - load_t0) / 1000.0;
+        ui_render_loading_frame(lt, app->lib.scan_progress, app->lib.scan_stage, lac1, lac2);
+        if (!ui_has_vsync()) ui_sleep_ms(16);
+    }
+    if (scan_threaded) pthread_join(scan_th, NULL);
+    /* Crisp final 100% pulse frame */
+    ui_render_loading_frame((ui_ticks() - load_t0) / 1000.0, 100, "Console Ready", lac1, lac2);
+#else
+    lib_scan_all(&app->lib);
     media_scan(&app->media);
+#endif
+
+    if (!app->tool_mode) {
+        ui_play_welcome_screen(app);
+    }
 
     bool held[24] = {0}, pressed[24] = {0};
     uint32_t last_t = ui_ticks();

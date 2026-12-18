@@ -244,11 +244,11 @@ static uint8_t *load_file_bytes(const char *path, size_t *out_sz) {
     return buf;
 }
 
-static bool bake_one_font(FontFace *ff, const char *pri_path, const char *fb_path, float px) {
+static bool bake_one_font(FontFace *ff, const char *pri_path, const char *fb_path, float px, int atlas_h) {
     memset(ff, 0, sizeof(*ff));
     ff->size_px = px;
     ff->atlas_w = 512;
-    ff->atlas_h = 512;
+    ff->atlas_h = atlas_h;
 
     size_t sz_pri = 0, sz_fb = 0;
     uint8_t *ttf_pri = load_file_bytes(pri_path, &sz_pri);
@@ -366,12 +366,12 @@ static void init_fonts(void) {
     snprintf(p_vcr,  sizeof(p_vcr),  "%s/VCR_OSD_MONO.ttf", dir);
     snprintf(p_mono, sizeof(p_mono), "%s/JetBrainsMono-SemiBold.ttf", dir);
 
-    bake_one_font(&g_fonts[FONT_BODY],  p_vcr, p_mono, 15.0f);
-    bake_one_font(&g_fonts[FONT_MED],   p_vcr, p_mono, 16.0f);
-    bake_one_font(&g_fonts[FONT_TITLE], p_vcr, p_mono, 21.0f);
-    bake_one_font(&g_fonts[FONT_HERO],  p_vcr, p_mono, 30.0f);
-    bake_one_font(&g_fonts[FONT_MONO],  p_vcr, p_mono, 14.0f);
-    bake_one_font(&g_fonts[FONT_SMALL], p_vcr, p_mono, 13.0f);
+    bake_one_font(&g_fonts[FONT_BODY],  p_vcr, p_mono, 15.0f, 256);
+    bake_one_font(&g_fonts[FONT_MED],   p_vcr, p_mono, 16.0f, 256);
+    bake_one_font(&g_fonts[FONT_TITLE], p_vcr, p_mono, 21.0f, 512);
+    bake_one_font(&g_fonts[FONT_HERO],  p_vcr, p_mono, 30.0f, 512);
+    bake_one_font(&g_fonts[FONT_MONO],  p_vcr, p_mono, 14.0f, 256);
+    bake_one_font(&g_fonts[FONT_SMALL], p_vcr, p_mono, 13.0f, 256);
 }
 
 static void destroy_fonts(void) {
@@ -772,6 +772,25 @@ SDL_Texture *ui_get_image_tex(const char *path, int *out_w, int *out_h) {
     if (out_w) *out_w = 0;
     if (out_h) *out_h = 0;
     return NULL;
+}
+
+bool ui_image_is_loading(const char *path) {
+    if (!path || !path[0]) return false;
+#ifndef _WIN32
+    pthread_mutex_lock(&g_img_mtx);
+#endif
+    bool loading = false;
+    for (int i = 0; i < TEX_CACHE_CAP; i++) {
+        if (g_tex_cache[i].path[0] && strcmp(g_tex_cache[i].path, path) == 0) {
+            int st = g_tex_cache[i].state;
+            loading = (st == TEX_QUEUED || st == TEX_DECODING || st == TEX_READY_UPLOAD);
+            break;
+        }
+    }
+#ifndef _WIN32
+    pthread_mutex_unlock(&g_img_mtx);
+#endif
+    return loading;
 }
 
 /* ---------- Init / Shutdown / DRM Handoff ---------- */

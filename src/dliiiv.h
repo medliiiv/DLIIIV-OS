@@ -25,7 +25,7 @@
 #define MAX_TRACKS          512
 #define MAX_MOVIES          256
 #define MAX_LRC_LINES       512
-#define TEX_CACHE_CAP       64
+#define TEX_CACHE_CAP       48
 
 typedef struct SDL_Window   SDL_Window;
 typedef struct SDL_Renderer SDL_Renderer;
@@ -147,6 +147,7 @@ void ui_draw_text_clip(FontId fid, int x, int y, int max_w, Color c, const char 
 int  ui_draw_text_wrap(FontId fid, int x, int y, int max_w, int max_lines, int line_h, Color c, const char *utf8);
 
 SDL_Texture *ui_get_image_tex(const char *path, int *out_w, int *out_h);
+bool ui_image_is_loading(const char *path);
 void ui_invalidate_image_tex(const char *path);
 void ui_clear_image_cache(void);
 void ui_draw_image_cover(SDL_Texture *tex, int tex_w, int tex_h, int x, int y, int w, int h, int radius, uint8_t alpha);
@@ -332,6 +333,8 @@ typedef struct {
     int         vis_sys_cached;
     bool        vis_fav_cached;
     uint32_t    vis_gen;
+    volatile int scan_progress;
+    char         scan_stage[64];
 } GameLibrary;
 
 void lib_init(GameLibrary *lib);
@@ -482,7 +485,22 @@ typedef struct {
     bool        tool_mode;
     char        toast[96];
     uint32_t    toast_until;
+    float       toast_anim;
     float       tab_anim;
+    int         tab_slide_dir;
+    float       tab_pill_x;
+    float       tab_pill_w;
+    bool        tab_pill_init;
+    float       sel_pulse;
+    float       hero_anim;
+    float       resume_fade;
+    float       modal_anim;
+    bool        hl_inited;
+    float       lib_sys_hl_y;
+    float       lib_list_hl_y;
+    float       sys_hl_y;
+    float       music_hl_y;
+    float       rgb_mix_hl_y;
     double      anim_t;
 
     /* Smooth animated iOS toggle state (0.0 = OFF, 1.0 = ON) */
@@ -498,6 +516,10 @@ typedef struct {
 
 void ui_set_toast(AppState *app, const char *msg, uint32_t ms);
 void ui_render_app(AppState *app);
+void ui_render_loading_frame(double t_sec, int progress_pct, const char *stage_msg, Color ac1, Color ac2);
+void ui_play_welcome_screen(AppState *app);
+void ui_play_launch_anim(AppState *app, const char *title, const char *subtitle, const char *img_path);
+void ui_play_power_anim(AppState *app, bool is_reboot);
 void ui_handle_input(AppState *app, const bool held[24], const bool pressed[24], float lx, float ly, float rx, float ry);
 
 #endif

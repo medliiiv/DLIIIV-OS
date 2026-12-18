@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <time.h>
 
 /* ---------- Color Palette Tokens (Obsidian Frosted Glass) ---------- */
 static const Color C_GLASS_BG    = {16, 21, 34, 214};
@@ -28,9 +29,109 @@ static Color rgb_accent(const RgbConfig *rgb, bool left) {
     return (Color){r, g, b, 255};
 }
 
+static float clamp01(float v) {
+    if (v < 0.0f) return 0.0f;
+    if (v > 1.0f) return 1.0f;
+    return v;
+}
+
+static float ease_out_cubic(float t) {
+    t = clamp01(t);
+    float inv = 1.0f - t;
+    return 1.0f - inv * inv * inv;
+}
+
+static float ease_out_back(float t) {
+    t = clamp01(t);
+    const float c1 = 1.70158f;
+    const float c3 = c1 + 1.0f;
+    float u = t - 1.0f;
+    return 1.0f + c3 * u * u * u + c1 * u * u;
+}
+
+static Color scale_alpha(Color c, float factor) {
+    int a = (int)lroundf((float)c.a * clamp01(factor));
+    return (Color){c.r, c.g, c.b, (uint8_t)(a < 0 ? 0 : (a > 255 ? 255 : a))};
+}
+
+static void time_greeting(char *out, size_t cap) {
+    time_t now = time(NULL);
+    struct tm tmv;
+#ifdef _WIN32
+    localtime_s(&tmv, &now);
+#else
+    localtime_r(&now, &tmv);
+#endif
+    int hr = tmv.tm_hour;
+    if (hr >= 5 && hr < 12)       snprintf(out, cap, "Good Morning");
+    else if (hr >= 12 && hr < 17) snprintf(out, cap, "Good Afternoon");
+    else if (hr >= 17 && hr < 22) snprintf(out, cap, "Good Evening");
+    else                          snprintf(out, cap, "Late Night Session");
+}
+
+static void draw_ambient_motes(double t, Color ac1, Color ac2) {
+    static const int mx[14] = {96, 210, 340, 460, 590, 720, 860, 940, 150, 290, 520, 660, 810, 410};
+    static const int my[14] = {130, 540, 220, 640, 180, 580, 280, 490, 390, 660, 120, 360, 610, 430};
+    for (int i = 0; i < 14; i++) {
+        float px = (float)mx[i] + sinf((float)(t * 0.35 + i * 1.1)) * 18.0f;
+        float py = (float)my[i] + cosf((float)(t * 0.28 + i * 0.9)) * 14.0f;
+        float tw = 0.45f + 0.55f * sinf((float)(t * 1.4 + i * 1.7));
+        Color mc = (i & 1) ? ac2 : ac1;
+        uint8_t a = (uint8_t)(10 + (int)(tw * 18.0f));
+        ui_draw_glow((int)px, (int)py, 16 + (i % 3) * 6, (Color){mc.r, mc.g, mc.b, a});
+        ui_draw_circle((int)px, (int)py, 2 + (i % 2), (Color){230, 242, 255, (uint8_t)(22 + (int)(tw * 28.0f))});
+    }
+}
+
+static void draw_shimmer_box(int x, int y, int w, int h, int r, double t, Color acc) {
+    ui_fill_rrect(x, y, w, h, r, (Color){18, 24, 38, 220});
+    float ph = (float)fmod(t * 0.9, 1.4) - 0.2f;
+    int bw = w / 3;
+    if (bw < 28) bw = 28;
+    int sx = x + (int)(ph * (float)w) - bw / 2;
+    if (sx < x + 4) sx = x + 4;
+    if (sx + bw > x + w - 4) bw = (x + w - 4) - sx;
+    if (bw > 6) {
+        ui_fill_rrect(sx, y + 4, bw, h - 8, r > 4 ? r - 4 : 2, (Color){acc.r, acc.g, acc.b, 26});
+    }
+    ui_draw_rrect_border(x, y, w, h, r, (Color){255, 255, 255, 22});
+}
+
+static void draw_card_art(const char *path, int x, int y, int w, int h, int r,
+                          const char *fallback_lbl, double t, Color acc, bool cover_crop) {
+    int tw = 0, th = 0;
+    SDL_Texture *tex = ui_get_image_tex(path, &tw, &th);
+    if (tex) {
+        if (cover_crop) ui_draw_image_cover(tex, tw, th, x, y, w, h, r, 255);
+        else            ui_draw_image_contain(tex, tw, th, x, y, w, h, 255);
+    } else if (ui_image_is_loading(path)) {
+        draw_shimmer_box(x, y, w, h, r > 2 ? r : 8, t, acc);
+    } else if (fallback_lbl && fallback_lbl[0]) {
+        int lw = ui_text_width(FONT_MONO, fallback_lbl);
+        if (lw > w - 12) lw = w - 12;
+        ui_draw_text_clip(FONT_MONO, x + (w - lw) / 2, y + h / 2 - 7, w - 12, C_TEXT_DIM, fallback_lbl);
+    }
+}
+
+static Color breath_border(Color c, double t, uint8_t min_a, uint8_t max_a) {
+    float wave = 0.5f + 0.5f * sinf((float)(t * 3.4));
+    uint8_t a = (uint8_t)(min_a + (int)lroundf((max_a - min_a) * wave));
+    return (Color){c.r, c.g, c.b, a};
+}
+
+static void draw_gliding_bar(int x, float *cur_y, int target_y, int w, int h, int r, Color ac1, bool focused, bool init_snap) {
+    float ty = (float)target_y;
+    if (init_snap || fabsf(ty - *cur_y) > 420.0f) *cur_y = ty;
+    else *cur_y += (ty - *cur_y) * 0.30f;
+    int y = (int)lroundf(*cur_y);
+    ui_fill_rrect(x, y, w, h, r, (Color){ac1.r, ac1.g, ac1.b, focused ? 46 : 24});
+    if (focused) ui_draw_rrect_border(x, y, w, h, r, (Color){ac1.r, ac1.g, ac1.b, 165});
+}
+
 void ui_set_toast(AppState *app, const char *msg, uint32_t ms) {
     snprintf(app->toast, sizeof(app->toast), "%s", msg);
     app->toast_until = ui_ticks() + ms;
+    app->toast_anim = 0.05f;
 }
 
 static void step_toggle_anim(float *val, bool on, bool snap) {
@@ -79,11 +180,12 @@ static int draw_key_pill(int x, int y, const char *key, const char *label, Color
     return kw + 5 + lw + 12;
 }
 
-static void draw_top_bar(const AppState *app, Color ac1) {
+static void draw_top_bar(AppState *app, Color ac1) {
     ui_fill_glass(18, 12, 988, 50, 15, C_GLASS_BG, C_GLASS_RIM);
 
     /* DLIIIV OS Brand Pill */
-    ui_draw_glow(40, 37, 22, (Color){ac1.r, ac1.g, ac1.b, 95});
+    float br = 0.7f + 0.3f * sinf((float)(app->anim_t * 2.6));
+    ui_draw_glow(40, 37, 24, (Color){ac1.r, ac1.g, ac1.b, (uint8_t)(80 + 40 * br)});
     ui_draw_circle(40, 37, 7, ac1);
     ui_draw_text(FONT_TITLE, 55, 26, C_TEXT_PRI, "DLIIIV");
     int bw_brand = ui_text_width(FONT_TITLE, "DLIIIV");
@@ -92,21 +194,36 @@ static void draw_top_bar(const AppState *app, Color ac1) {
     ui_fill_rrect(os_x, 27, os_w, 19, 6, (Color){ac1.r, ac1.g, ac1.b, 38});
     ui_draw_text(FONT_SMALL, os_x + 5, 30, ac1, "OS");
 
-    /* Navigation Tabs */
+    /* Navigation Tabs with Smooth Gliding Active Pill */
     const char *tabs[TAB_COUNT] = {"Home", "Library", "Ports", "RGB", "Music", "Cinema", "System"};
     int tx = os_x + os_w + 10;
+    int tab_x[TAB_COUNT], tab_w[TAB_COUNT];
     for (int i = 0; i < TAB_COUNT; i++) {
-        int tw = ui_text_width(FONT_MED, tabs[i]) + 16;
-        bool active = ((int)app->tab == i);
-        if (active) {
-            ui_fill_rrect(tx, 20, tw, 34, 10, (Color){ac1.r, ac1.g, ac1.b, 42});
-            ui_draw_rrect_border(tx, 20, tw, 34, 10, (Color){ac1.r, ac1.g, ac1.b, 145});
-            ui_draw_text(FONT_MED, tx + 8, 29, C_TEXT_PRI, tabs[i]);
-            ui_fill_rrect(tx + 8, 50, tw - 16, 3, 1, ac1);
-        } else {
-            ui_draw_text(FONT_MED, tx + 8, 29, C_TEXT_SEC, tabs[i]);
-        }
-        tx += tw + 4;
+        tab_x[i] = tx;
+        tab_w[i] = ui_text_width(FONT_MED, tabs[i]) + 16;
+        tx += tab_w[i] + 4;
+    }
+
+    int act_idx = (int)app->tab;
+    if (act_idx < 0 || act_idx >= TAB_COUNT) act_idx = 0;
+    if (!app->tab_pill_init) {
+        app->tab_pill_x = (float)tab_x[act_idx];
+        app->tab_pill_w = (float)tab_w[act_idx];
+        app->tab_pill_init = true;
+    } else {
+        app->tab_pill_x += ((float)tab_x[act_idx] - app->tab_pill_x) * 0.28f;
+        app->tab_pill_w += ((float)tab_w[act_idx] - app->tab_pill_w) * 0.28f;
+    }
+    int px = (int)lroundf(app->tab_pill_x);
+    int pw = (int)lroundf(app->tab_pill_w);
+    ui_draw_glow(px + pw / 2, 37, pw / 2 + 12, (Color){ac1.r, ac1.g, ac1.b, 42});
+    ui_fill_rrect(px, 20, pw, 34, 10, (Color){ac1.r, ac1.g, ac1.b, 44});
+    ui_draw_rrect_border(px, 20, pw, 34, 10, (Color){ac1.r, ac1.g, ac1.b, 160});
+    ui_fill_rrect(px + 8, 50, pw > 16 ? pw - 16 : pw, 3, 1, ac1);
+
+    for (int i = 0; i < TAB_COUNT; i++) {
+        bool active = (act_idx == i);
+        ui_draw_text(FONT_MED, tab_x[i] + 8, 29, active ? C_TEXT_PRI : C_TEXT_SEC, tabs[i]);
     }
 
     /* Right Telemetry Strip */
@@ -241,8 +358,9 @@ static void render_home(AppState *app, Color ac1, Color ac2) {
 
     /* Hero Spotlight Card */
     ui_fill_glass(24, 76, 976, 250, 20, C_GLASS_BG,
-                  app->home_row == 0 ? (Color){ac1.r, ac1.g, ac1.b, 145} : C_GLASS_RIM);
+                  app->home_row == 0 ? breath_border(ac1, app->anim_t, 110, 185) : C_GLASS_RIM);
 
+    int h_off = (int)lroundf(app->hero_anim * 12.0f);
     if (hero_idx >= 0 && hero_idx < app->lib.game_count) {
         const GameEntry *g = &app->lib.games[hero_idx];
         const SystemEntry *s = &app->lib.systems[g->sys_idx];
@@ -252,46 +370,43 @@ static void render_home(AppState *app, Color ac1, Color ac2) {
         /* Soft blurred ambient backdrop on right side of hero card */
         if (tex) {
             ui_set_clip(420, 78, 578, 246);
-            ui_draw_image_cover(tex, tw, th, 420, 78, 578, 246, 0, 52);
+            ui_draw_image_cover(tex, tw, th, 420, 78, 578, 246, 0, 56);
             ui_clear_clip();
-            ui_fill_rrect(420, 78, 578, 246, 0, (Color){12, 16, 28, 175});
+            ui_fill_rrect(420, 78, 578, 246, 0, (Color){12, 16, 28, 172});
         }
 
         /* Cover Box Card */
-        ui_draw_glow(132, 201, 115, (Color){ac1.r, ac1.g, ac1.b, 65});
+        ui_draw_glow(132, 201, 120, (Color){ac1.r, ac1.g, ac1.b, 72});
         ui_fill_glass(46, 96, 174, 210, 14, (Color){22, 28, 44, 240}, C_GLASS_HI);
-        if (tex) {
-            ui_draw_image_contain(tex, tw, th, 52, 102, 162, 198, 255);
-        } else {
-            ui_draw_text_clip(FONT_TITLE, 64, 185, 140, C_TEXT_DIM, s->id);
-        }
+        draw_card_art(g->img_path, 52, 102, 162, 198, 10, s->id, app->anim_t, ac1, false);
 
         /* Metadata & Action Pill (dynamic monospace sizing) */
         const char *sys_lbl = s->fullname[0] ? s->fullname : s->id;
         int sys_w = ui_text_width(FONT_MONO, sys_lbl) + 20;
         if (sys_w > 360) sys_w = 360;
-        ui_fill_rrect(244, 98, sys_w, 24, 8, (Color){ac1.r, ac1.g, ac1.b, 42});
-        ui_draw_text_clip(FONT_MONO, 254, 103, sys_w - 18, ac1, sys_lbl);
+        ui_fill_rrect(244, 98 + h_off, sys_w, 24, 8, (Color){ac1.r, ac1.g, ac1.b, 42});
+        ui_draw_text_clip(FONT_MONO, 254, 103 + h_off, sys_w - 18, ac1, sys_lbl);
 
         if (g->favorite) {
-            ui_draw_text(FONT_SMALL, 244 + sys_w + 14, 104, C_GOLD, "★ FAVORITE");
+            ui_draw_text(FONT_SMALL, 244 + sys_w + 14, 104 + h_off, C_GOLD, "★ FAVORITE");
         }
 
-        ui_draw_text_clip(FONT_HERO, 244, 130, 724, C_TEXT_PRI, g->name);
+        ui_draw_text_clip(FONT_HERO, 244, 130 + h_off, 724, C_TEXT_PRI, g->name);
 
         char meta[160];
         snprintf(meta, sizeof(meta), "%s%s%s%s%s",
                  g->developer[0] ? g->developer : "Classic Edition",
                  g->genre[0] ? " • " : "", g->genre,
                  g->year[0] ? " • " : "", g->year);
-        ui_draw_text_clip(FONT_SMALL, 244, 174, 710, C_TEXT_SEC, meta);
+        ui_draw_text_clip(FONT_SMALL, 244, 174 + h_off, 710, C_TEXT_SEC, meta);
 
         const char *desc = g->desc[0] ? g->desc : "Optimized for R36 Ultra X 1024x768 IPS & hardware GPU pipeline.";
-        ui_draw_text_wrap(FONT_BODY, 244, 200, 710, 2, 22, (Color){188, 200, 224, 255}, desc);
+        ui_draw_text_wrap(FONT_BODY, 244, 200 + h_off, 710, 2, 22, (Color){188, 200, 224, 255}, desc);
 
-        /* Primary CTA */
+        /* Primary CTA with soft breathing halo */
         const char *cta = "▶ LAUNCH GAME";
         int ctw = ui_text_width(FONT_MED, cta) + 34;
+        if (app->home_row == 0) ui_draw_glow(244 + ctw / 2, 285, ctw / 2 + 16, (Color){ac1.r, ac1.g, ac1.b, 55});
         ui_fill_rrect(244, 266, ctw, 38, 12, ac1);
         ui_draw_text(FONT_MED, 244 + 17, 276, (Color){8, 12, 20, 255}, cta);
 
@@ -305,8 +420,11 @@ static void render_home(AppState *app, Color ac1, Color ac2) {
         ui_draw_text(FONT_BODY, 48, 168, C_TEXT_SEC, "R36 Ultra X Native 1024x768 Obsidian Interface");
     }
 
-    /* Recent & Featured Strip */
-    ui_draw_text(FONT_MED, 26, 338, C_TEXT_PRI, "Continue & Spotlight");
+    /* Recent & Featured Strip with Warm Greeting */
+    char greet[32], strip_hdr[72];
+    time_greeting(greet, sizeof(greet));
+    snprintf(strip_hdr, sizeof(strip_hdr), "%s  •  Continue & Spotlight", greet);
+    ui_draw_text(FONT_MED, 26, 338, C_TEXT_PRI, strip_hdr);
     const char *hint_s = (app->home_row == 0) ? "◀ ▶ Browse Strip" : "▼ Quick Dock";
     int hsw = ui_text_width(FONT_SMALL, hint_s);
     ui_draw_text(FONT_SMALL, 998 - hsw, 341, C_TEXT_SEC, hint_s);
@@ -322,27 +440,24 @@ static void render_home(AppState *app, Color ac1, Color ac2) {
     }
     app->home_scroll_x += (target_sx - app->home_scroll_x) * 0.24f;
 
-    ui_set_clip(20, 366, 984, 198);
+    int lift = (int)lroundf(app->sel_pulse * 4.0f);
+    ui_set_clip(20, 362, 984, 206);
     for (int i = 0; i < strip_n; i++) {
         int gi = app->lib.recents[i];
         if (gi < 0 || gi >= app->lib.game_count) continue;
         const GameEntry *ge = &app->lib.games[gi];
         bool sel = (app->home_row == 0 && app->home_recent_sel == i);
         int cx = start_x + i * (card_w + gap) - (int)app->home_scroll_x;
-        int cy = sel ? 368 : 374;
+        int cy = sel ? (367 - lift / 2) : 374;
         int ch = sel ? 186 : 178;
         if (cx + card_w < 0 || cx > SCREEN_W) continue;
 
-        if (sel) ui_draw_glow(cx + card_w / 2, cy + ch / 2, 118, (Color){ac1.r, ac1.g, ac1.b, 55});
+        if (sel) ui_draw_glow(cx + card_w / 2, cy + ch / 2, 124, (Color){ac1.r, ac1.g, ac1.b, 65});
         ui_fill_glass(cx, cy, card_w, ch, 14,
                       sel ? C_GLASS_ALT : C_GLASS_BG,
-                      sel ? ac1 : C_GLASS_RIM);
+                      sel ? breath_border(ac1, app->anim_t, 165, 255) : C_GLASS_RIM);
 
-        int tw = 0, th = 0;
-        SDL_Texture *t = ui_get_image_tex(ge->img_path, &tw, &th);
-        if (t) ui_draw_image_contain(t, tw, th, cx + 10, cy + 10, card_w - 20, ch - 52, 255);
-        else   ui_draw_text_clip(FONT_MONO, cx + 14, cy + 62, card_w - 28, C_TEXT_DIM, ge->sys_id);
-
+        draw_card_art(ge->img_path, cx + 10, cy + 10, card_w - 20, ch - 52, 10, ge->sys_id, app->anim_t, ac1, false);
         ui_draw_text_clip(FONT_SMALL, cx + 10, cy + ch - 34, card_w - 20, sel ? C_TEXT_PRI : C_TEXT_SEC, ge->name);
     }
     ui_clear_clip();
@@ -357,12 +472,13 @@ static void render_home(AppState *app, Color ac1, Color ac2) {
 
     for (int i = 0; i < 4; i++) {
         int dx = 24 + i * 248;
-        int dy = 576;
-        int dw = 232, dh = 132;
         bool sel = (app->home_row == 1 && app->home_dock_sel == i);
+        int dy = sel ? (572 - lift / 2) : 576;
+        int dw = 232, dh = sel ? 136 : 132;
         Color da = (i == 1) ? ac2 : ac1;
-        if (sel) ui_draw_glow(dx + dw / 2, dy + dh / 2, 110, (Color){da.r, da.g, da.b, 55});
-        ui_fill_glass(dx, dy, dw, dh, 16, sel ? C_GLASS_ALT : C_GLASS_BG, sel ? da : C_GLASS_RIM);
+        if (sel) ui_draw_glow(dx + dw / 2, dy + dh / 2, 118, (Color){da.r, da.g, da.b, 65});
+        ui_fill_glass(dx, dy, dw, dh, 16, sel ? C_GLASS_ALT : C_GLASS_BG,
+                      sel ? breath_border(da, app->anim_t, 165, 255) : C_GLASS_RIM);
 
         /* Sleek Dock Emblem (centered accurately) */
         ui_fill_rrect(dx + 16, dy + 16, 40, 40, 12, (Color){da.r, da.g, da.b, 38});
@@ -400,15 +516,15 @@ static void render_library(AppState *app, Color ac1) {
     app->lib_sys_scroll += (target_ss - app->lib_sys_scroll) * 0.25f;
 
     ui_set_clip(30, 120, 240, 578);
+    {
+        int tgt_sy = 122 + app->lib_sys_sel * row_h - (int)app->lib_sys_scroll;
+        draw_gliding_bar(34, &app->lib_sys_hl_y, tgt_sy, 232, 40, 10, ac1, focus_sys, !app->hl_inited);
+    }
     for (int i = 0; i < app->lib.sys_count; i++) {
         const SystemEntry *s = &app->lib.systems[i];
         int ry = 122 + i * row_h - (int)app->lib_sys_scroll;
         if (ry + row_h < 115 || ry > 700) continue;
         bool sel = (app->lib_sys_sel == i);
-        if (sel) {
-            ui_fill_rrect(34, ry, 232, 40, 10, (Color){ac1.r, ac1.g, ac1.b, focus_sys ? 48 : 26});
-            if (focus_sys) ui_draw_rrect_border(34, ry, 232, 40, 10, (Color){ac1.r, ac1.g, ac1.b, 140});
-        }
         char cnt_s[16];
         snprintf(cnt_s, sizeof(cnt_s), "%d", s->game_count);
         int cw = ui_text_width(FONT_MONO, cnt_s) + 12;
@@ -458,22 +574,21 @@ static void render_library(AppState *app, Color ac1) {
         app->lib_game_scroll += (target_gs - app->lib_game_scroll) * 0.25f;
 
         ui_set_clip(296, 132, 698, 568);
+        int lift = (int)lroundf(app->sel_pulse * 4.0f);
         for (int k = 0; k < vn; k++) {
             int gi = vis_idx[k];
             const GameEntry *g = &app->lib.games[gi];
             int r = k / cols, c = k % cols;
             int x = gx0 + c * (cw + gapx);
-            int y = gy0 + r * (ch + gapy) - (int)app->lib_game_scroll;
+            bool sel = (!focus_sys && app->lib_game_sel == k);
+            int y = gy0 + r * (ch + gapy) - (int)app->lib_game_scroll - (sel ? 3 + lift / 2 : 0);
             if (y + ch < 120 || y > 710) continue;
 
-            bool sel = (!focus_sys && app->lib_game_sel == k);
-            if (sel) ui_draw_glow(x + cw / 2, y + ch / 2, 128, (Color){ac1.r, ac1.g, ac1.b, 48});
-            ui_fill_glass(x, y, cw, ch, 14, sel ? C_GLASS_ALT : (Color){12, 16, 28, 220}, sel ? ac1 : C_GLASS_RIM);
+            if (sel) ui_draw_glow(x + cw / 2, y + ch / 2, 132, (Color){ac1.r, ac1.g, ac1.b, 58});
+            ui_fill_glass(x, y, cw, ch, 14, sel ? C_GLASS_ALT : (Color){12, 16, 28, 220},
+                          sel ? breath_border(ac1, app->anim_t, 160, 255) : C_GLASS_RIM);
 
-            int tw = 0, th = 0;
-            SDL_Texture *tex = ui_get_image_tex(g->img_path, &tw, &th);
-            if (tex) ui_draw_image_contain(tex, tw, th, x + 10, y + 10, cw - 20, ch - 58, 255);
-            else     ui_draw_text_clip(FONT_MONO, x + 16, y + 92, cw - 32, C_TEXT_DIM, "NO BOXART");
+            draw_card_art(g->img_path, x + 10, y + 10, cw - 20, ch - 58, 10, "NO BOXART", app->anim_t, ac1, false);
 
             if (g->favorite) ui_draw_text(FONT_SMALL, x + cw - 24, y + 10, C_GOLD, "★");
             ui_draw_text_clip(FONT_MED, x + 12, y + ch - 42, cw - 24, sel ? C_TEXT_PRI : C_TEXT_SEC, g->name);
@@ -492,15 +607,15 @@ static void render_library(AppState *app, Color ac1) {
         app->lib_game_scroll += (target_gs - app->lib_game_scroll) * 0.25f;
 
         ui_set_clip(306, 134, list_w, 560);
+        {
+            int tgt_ly = 136 + app->lib_game_sel * rowh - (int)app->lib_game_scroll;
+            draw_gliding_bar(308, &app->lib_list_hl_y, tgt_ly, list_w - 6, 36, 9, ac1, !focus_sys, !app->hl_inited);
+        }
         for (int k = 0; k < vn; k++) {
             const GameEntry *g = &app->lib.games[vis_idx[k]];
             int ry = 136 + k * rowh - (int)app->lib_game_scroll;
             if (ry + rowh < 130 || ry > 700) continue;
             bool sel = (app->lib_game_sel == k);
-            if (sel) {
-                ui_fill_rrect(308, ry, list_w - 6, 36, 9, (Color){ac1.r, ac1.g, ac1.b, !focus_sys ? 44 : 24});
-                if (!focus_sys) ui_draw_rrect_border(308, ry, list_w - 6, 36, 9, (Color){ac1.r, ac1.g, ac1.b, 140});
-            }
             if (g->favorite) ui_draw_text(FONT_SMALL, 316, ry + 10, C_GOLD, "★");
             ui_draw_text_clip(FONT_BODY, g->favorite ? 334 : 318, ry + 9, list_w - 38, sel ? C_TEXT_PRI : C_TEXT_SEC, g->name);
         }
@@ -509,10 +624,7 @@ static void render_library(AppState *app, Color ac1) {
         /* Detail Inspector on Far Right */
         const GameEntry *sg = &app->lib.games[vis_idx[app->lib_game_sel]];
         ui_fill_glass(662, 136, 322, 558, 14, (Color){12, 16, 28, 225}, C_GLASS_RIM);
-        int tw = 0, th = 0;
-        SDL_Texture *tex = ui_get_image_tex(sg->img_path, &tw, &th);
-        if (tex) ui_draw_image_contain(tex, tw, th, 678, 150, 290, 224, 255);
-        else     ui_draw_text(FONT_MONO, 823 - ui_text_width(FONT_MONO, "NO COVER") / 2, 252, C_TEXT_DIM, "NO COVER");
+        draw_card_art(sg->img_path, 678, 150, 290, 224, 10, "NO COVER", app->anim_t, ac1, false);
 
         ui_draw_text_clip(FONT_TITLE, 678, 390, 290, C_TEXT_PRI, sg->name);
         char m[96];
@@ -549,21 +661,20 @@ static void render_ports(AppState *app, Color ac1) {
     app->port_scroll += (target_ps - app->port_scroll) * 0.25f;
 
     ui_set_clip(30, 88, 628, 614);
+    int plift = (int)lroundf(app->sel_pulse * 4.0f);
     for (int i = 0; i < pn; i++) {
         const GameEntry *g = &app->lib.games[ps->first_game + i];
         int r = i / cols, c = i % cols;
         int x = x0 + c * (cw + gx);
-        int y = y0 + r * (ch + gy) - (int)app->port_scroll;
+        bool sel = (app->port_sel == i);
+        int y = y0 + r * (ch + gy) - (int)app->port_scroll - (sel ? 3 + plift / 2 : 0);
         if (y + ch < 75 || y > 715) continue;
 
-        bool sel = (app->port_sel == i);
-        if (sel) ui_draw_glow(x + cw / 2, y + ch / 2, 120, (Color){ac1.r, ac1.g, ac1.b, 55});
-        ui_fill_glass(x, y, cw, ch, 14, sel ? C_GLASS_ALT : (Color){12, 16, 28, 224}, sel ? ac1 : C_GLASS_RIM);
+        if (sel) ui_draw_glow(x + cw / 2, y + ch / 2, 126, (Color){ac1.r, ac1.g, ac1.b, 65});
+        ui_fill_glass(x, y, cw, ch, 14, sel ? C_GLASS_ALT : (Color){12, 16, 28, 224},
+                      sel ? breath_border(ac1, app->anim_t, 165, 255) : C_GLASS_RIM);
 
-        int tw = 0, th = 0;
-        SDL_Texture *tex = ui_get_image_tex(g->img_path, &tw, &th);
-        if (tex) ui_draw_image_contain(tex, tw, th, x + 8, y + 8, cw - 16, ch - 58, 255);
-        else     ui_draw_text_clip(FONT_MONO, x + 16, y + 100, cw - 32, C_TEXT_DIM, "NATIVE PORT");
+        draw_card_art(g->img_path, x + 8, y + 8, cw - 16, ch - 58, 10, "NATIVE PORT", app->anim_t, ac1, false);
 
         if (g->favorite) ui_draw_text(FONT_SMALL, x + cw - 22, y + 8, C_GOLD, "★");
         ui_draw_text_clip(FONT_MED, x + 10, y + ch - 42, cw - 20, sel ? C_TEXT_PRI : C_TEXT_SEC, g->name);
@@ -572,12 +683,10 @@ static void render_ports(AppState *app, Color ac1) {
 
     /* Right Spotlight Drawer */
     const GameEntry *sg = &app->lib.games[ps->first_game + app->port_sel];
-    ui_fill_glass(678, 78, 322, 632, 16, C_GLASS_BG, ac1);
+    ui_fill_glass(678, 78, 322, 632, 16, C_GLASS_BG, breath_border(ac1, app->anim_t, 140, 235));
 
-    int tw = 0, th = 0;
-    SDL_Texture *tex = ui_get_image_tex(sg->img_path, &tw, &th);
     ui_fill_rrect(696, 96, 286, 220, 12, (Color){10, 14, 24, 235});
-    if (tex) ui_draw_image_contain(tex, tw, th, 704, 104, 270, 204, 255);
+    draw_card_art(sg->img_path, 704, 104, 270, 204, 10, "NATIVE PORT", app->anim_t, ac1, false);
 
     ui_draw_text_wrap(FONT_TITLE, 696, 330, 286, 2, 26, C_TEXT_PRI, sg->name);
     char tag[96];
@@ -766,10 +875,16 @@ static void render_rgb_studio(AppState *app, Color ac1, Color ac2) {
             {255, 64, 80, 255}, {48, 232, 130, 255}, {48, 148, 255, 255},
             ac2
         };
+        {
+            int tgt_my = 376 + app->rgb_mixer_row * 40;
+            float ty = (float)tgt_my;
+            if (!app->hl_inited || fabsf(ty - app->rgb_mix_hl_y) > 400.0f) app->rgb_mix_hl_y = ty;
+            else app->rgb_mix_hl_y += (ty - app->rgb_mix_hl_y) * 0.32f;
+            ui_fill_rrect(44, (int)lroundf(app->rgb_mix_hl_y), 936, 34, 10, (Color){255, 255, 255, 24});
+        }
         for (int i = 0; i < 8; i++) {
             int y = 376 + i * 40;
             bool sel = (app->rgb_mixer_row == i);
-            if (sel) ui_fill_rrect(44, y, 936, 34, 10, (Color){255, 255, 255, 22});
             ui_draw_text(FONT_MED, 60, y + 8, sel ? C_TEXT_PRI : C_TEXT_SEC, labels[i]);
             if (i == 0) {
                 draw_ios_toggle(376, y + 4, 50, 26, app->rgb_link_anim, sel);
@@ -892,15 +1007,17 @@ static void render_music(AppState *app, Color ac1, Color ac2) {
         app->music_scroll += (tscr - app->music_scroll) * 0.25f;
 
         ui_set_clip(36, 450, 360, 244);
+        {
+            int tgt_ty = 454 + app->music_sel * rh - (int)app->music_scroll;
+            draw_gliding_bar(42, &app->music_hl_y, tgt_ty, 348, 40, 10, ac1, true, !app->hl_inited);
+        }
         for (int i = 0; i < app->media.track_count; i++) {
             const MusicTrack *mt = &app->media.tracks[i];
             int ry = 454 + i * rh - (int)app->music_scroll;
             if (ry + rh < 448 || ry > 700) continue;
             bool sel = (app->music_sel == i);
             bool playing_this = (app->media.playing && app->media.cur_track == i);
-            ui_fill_rrect(42, ry, 348, 40, 10,
-                          sel ? (Color){ac1.r, ac1.g, ac1.b, 42} : (Color){255, 255, 255, 10});
-            if (sel) ui_draw_rrect_border(42, ry, 348, 40, 10, ac1);
+            if (!sel) ui_fill_rrect(42, ry, 348, 40, 10, (Color){255, 255, 255, 10});
             int lrc_w = mt->has_lrc ? (ui_text_width(FONT_MONO, "LRC") + 14) : 0;
             ui_draw_text_clip(FONT_BODY, 54, ry + 12, 326 - lrc_w, playing_this ? ac1 : (sel ? C_TEXT_PRI : C_TEXT_SEC), mt->title);
             if (mt->has_lrc) ui_draw_text(FONT_MONO, 378 - ui_text_width(FONT_MONO, "LRC"), ry + 13, C_GREEN, "LRC");
@@ -974,21 +1091,20 @@ static void render_movies(AppState *app, Color ac1) {
     app->movie_scroll += (ts - app->movie_scroll) * 0.24f;
 
     ui_set_clip(34, 134, 956, 562);
+    int mlift = (int)lroundf(app->sel_pulse * 4.0f);
     for (int i = 0; i < app->media.movie_count; i++) {
         const MovieEntry *mv = &app->media.movies[i];
         int r = i / cols, c = i % cols;
-        int x = x0 + c * (cw + gx), y = y0 + r * (ch + gy) - (int)app->movie_scroll;
+        bool sel = (app->movie_sel == i);
+        int x = x0 + c * (cw + gx), y = y0 + r * (ch + gy) - (int)app->movie_scroll - (sel ? 3 + mlift / 2 : 0);
         if (y + ch < 120 || y > 710) continue;
 
-        bool sel = (app->movie_sel == i);
-        if (sel) ui_draw_glow(x + cw / 2, y + ch / 2, 135, (Color){ac1.r, ac1.g, ac1.b, 50});
-        ui_fill_glass(x, y, cw, ch, 14, sel ? C_GLASS_ALT : (Color){12, 16, 28, 224}, sel ? ac1 : C_GLASS_RIM);
+        if (sel) ui_draw_glow(x + cw / 2, y + ch / 2, 140, (Color){ac1.r, ac1.g, ac1.b, 58});
+        ui_fill_glass(x, y, cw, ch, 14, sel ? C_GLASS_ALT : (Color){12, 16, 28, 224},
+                      sel ? breath_border(ac1, app->anim_t, 165, 255) : C_GLASS_RIM);
 
         ui_fill_rrect(x + 10, y + 10, cw - 20, 174, 10, (Color){8, 12, 20, 255});
-        int tw = 0, th = 0;
-        SDL_Texture *thb = ui_get_image_tex(mv->thumb_path, &tw, &th);
-        if (thb) ui_draw_image_cover(thb, tw, th, x + 10, y + 10, cw - 20, 174, 10, 255);
-        else     ui_draw_text(FONT_HERO, x + cw / 2 - 14, y + 78, ac1, "▶");
+        draw_card_art(mv->thumb_path, x + 10, y + 10, cw - 20, 174, 10, "▶", app->anim_t, ac1, true);
 
         if (mv->has_sub) {
             ui_fill_rrect(x + 20, y + 18, 46, 20, 6, (Color){42, 228, 148, 200});
@@ -1364,14 +1480,16 @@ static void render_system(AppState *app, Color ac1, Color ac2) {
     app->sys_scroll += (tscroll - app->sys_scroll) * 0.25f;
 
     ui_set_clip(40, 140, 944, 552);
+    {
+        int tgt_sy = 144 + app->sys_sel * row_h - (int)app->sys_scroll;
+        draw_gliding_bar(46, &app->sys_hl_y, tgt_sy, 932, 56, 12, ac1, true, !app->hl_inited);
+    }
     for (int i = 0; i < SYS_SETTING_COUNT; i++) {
         int y = 144 + i * row_h - (int)app->sys_scroll;
         if (y + row_h < 135 || y > 700) continue;
         bool sel = (app->sys_sel == i);
         Color cat_col = (i < 3) ? ac1 : ((i >= 32) ? C_GOLD : (i >= 12 && i <= 26 ? ac2 : C_TEXT_DIM));
-        ui_fill_glass(46, y, 932, 56, 12,
-                      sel ? (Color){ac1.r, ac1.g, ac1.b, 38} : (Color){12, 16, 28, 210},
-                      sel ? ac1 : C_GLASS_RIM);
+        if (!sel) ui_fill_glass(46, y, 932, 56, 12, (Color){12, 16, 28, 205}, C_GLASS_RIM);
 
         int cw = ui_text_width(FONT_SMALL, cats[i]) + 14;
         ui_fill_rrect(62, y + 16, cw, 24, 6, (Color){cat_col.r, cat_col.g, cat_col.b, 32});
@@ -1529,10 +1647,23 @@ void ui_render_app(AppState *app) {
     step_toggle_anim(&app->lib_fav_anim,        app->lib_fav_only, snap);
     step_toggle_anim(&app->mon_fps_anim,        app->settings.show_fps, snap);
 
+    /* Decay per-frame lightweight spring animations */
+    app->tab_anim    *= 0.78f; if (app->tab_anim < 0.01f) app->tab_anim = 0.0f;
+    app->sel_pulse   *= 0.75f; if (app->sel_pulse < 0.01f) app->sel_pulse = 0.0f;
+    app->hero_anim   *= 0.80f; if (app->hero_anim < 0.01f) app->hero_anim = 0.0f;
+    app->resume_fade *= 0.82f; if (app->resume_fade < 0.01f) app->resume_fade = 0.0f;
+    bool modal_open = (app->wifi_modal > 0 || app->confirm_modal);
+    app->modal_anim += ((modal_open ? 1.0f : 0.0f) - app->modal_anim) * 0.28f;
+    if (fabsf((modal_open ? 1.0f : 0.0f) - app->modal_anim) < 0.01f) app->modal_anim = modal_open ? 1.0f : 0.0f;
+
+    bool toast_live = (app->toast[0] && ui_ticks() < app->toast_until);
+    app->toast_anim += ((toast_live ? 1.0f : 0.0f) - app->toast_anim) * 0.26f;
+
     Color ac1 = rgb_accent(&app->rgb, true);
     Color ac2 = rgb_accent(&app->rgb, false);
 
     ui_begin_frame(8, 10, 17, ac1.r, ac1.g, ac1.b, ac2.r, ac2.g, ac2.b);
+    draw_ambient_motes(app->anim_t, ac1, ac2);
     draw_top_bar(app, ac1);
 
     switch (app->tab) {
@@ -1546,36 +1677,317 @@ void ui_render_app(AppState *app) {
         default: break;
     }
 
+    /* Soft tab cross-dissolve veil + sweeping accent hairline */
+    if (app->tab_anim > 0.01f) {
+        ui_fill_rect(0, 66, SCREEN_W, SCREEN_H - 98, (Color){8, 10, 18, (uint8_t)(app->tab_anim * 115.0f)});
+        int sweep_x = (app->tab_slide_dir >= 0)
+            ? (int)(SCREEN_W * (1.0f - app->tab_anim)) - 220
+            : (int)(SCREEN_W * app->tab_anim);
+        ui_fill_rrect(sweep_x, 63, 240, 2, 1, scale_alpha(ac1, app->tab_anim));
+    }
+
     draw_bottom_bar(app, ac1);
+    app->hl_inited = true;
 
     /* Wi-Fi Selector / Keyboard Modal */
     if (app->wifi_modal > 0) {
         render_wifi_modal(app, ac1, ac2);
     }
 
-    /* Confirmation Modal */
+    /* Animated Confirmation Modal */
     if (app->confirm_modal) {
-        ui_fill_rect(0, 0, SCREEN_W, SCREEN_H, (Color){4, 6, 12, 185});
-        ui_fill_glass(262, 264, 500, 220, 20, C_GLASS_ALT, ac1);
+        float ma = ease_out_cubic(app->modal_anim);
+        int dy = (int)lroundf((1.0f - ma) * 20.0f);
+        ui_fill_rect(0, 0, SCREEN_W, SCREEN_H, (Color){4, 6, 12, (uint8_t)(185.0f * ma)});
+        ui_draw_glow(512, 374 + dy, 260, (Color){ac1.r, ac1.g, ac1.b, (uint8_t)(48.0f * ma)});
+        ui_fill_glass(262, 264 + dy, 500, 220, 20, C_GLASS_ALT, ac1);
         const char *msg = app->confirm_action == 1
             ? (app->sys.use_es ? "Switch Boot Launcher to DLIIIV OS?" : "Switch Boot Launcher to Legacy EmulationStation?")
             : (app->confirm_action == 2 ? "Reboot R36 Ultra X Now?" : "Safely Shut Down R36 Ultra X?");
-        ui_draw_text(FONT_TITLE, 294, 304, C_TEXT_PRI, "Confirm Action");
-        ui_draw_text_wrap(FONT_BODY, 294, 348, 436, 2, 24, C_TEXT_SEC, msg);
-        ui_fill_rrect(294, 418, 180, 40, 10, ac1);
-        ui_draw_text(FONT_MED, 294 + (180 - ui_text_width(FONT_MED, "A : Confirm")) / 2, 429, (Color){8, 12, 20, 255}, "A : Confirm");
-        ui_fill_rrect(494, 418, 180, 40, 10, (Color){255, 255, 255, 24});
-        ui_draw_text(FONT_MED, 494 + (180 - ui_text_width(FONT_MED, "B : Cancel")) / 2, 429, C_TEXT_PRI, "B : Cancel");
+        ui_draw_text(FONT_TITLE, 294, 304 + dy, C_TEXT_PRI, "Confirm Action");
+        ui_draw_text_wrap(FONT_BODY, 294, 348 + dy, 436, 2, 24, C_TEXT_SEC, msg);
+        ui_fill_rrect(294, 418 + dy, 180, 40, 10, ac1);
+        ui_draw_text(FONT_MED, 294 + (180 - ui_text_width(FONT_MED, "A : Confirm")) / 2, 429 + dy, (Color){8, 12, 20, 255}, "A : Confirm");
+        ui_fill_rrect(494, 418 + dy, 180, 40, 10, (Color){255, 255, 255, 24});
+        ui_draw_text(FONT_MED, 494 + (180 - ui_text_width(FONT_MED, "B : Cancel")) / 2, 429 + dy, C_TEXT_PRI, "B : Cancel");
     }
 
-    /* Floating Glass Toast */
-    if (app->toast[0] && ui_ticks() < app->toast_until) {
+    /* Animated Slide-Up Floating Glass Toast */
+    if (app->toast[0] && (toast_live || app->toast_anim > 0.02f)) {
+        float ta = ease_out_cubic(app->toast_anim);
+        int ty = 668 + (int)lroundf((1.0f - ta) * 24.0f);
         int tw = ui_text_width(FONT_MED, app->toast) + 44;
         if (tw > 940) tw = 940;
         int tx = (SCREEN_W - tw) / 2;
-        ui_fill_glass(tx, 668, tw, 40, 12, (Color){16, 22, 38, 240}, ac1);
-        ui_draw_text_clip(FONT_MED, tx + 22, 679, tw - 44, C_TEXT_PRI, app->toast);
+        ui_fill_glass(tx, ty, tw, 40, 12, (Color){16, 22, 38, (uint8_t)(240.0f * ta)}, scale_alpha(ac1, ta));
+        ui_draw_text_clip(FONT_MED, tx + 22, ty + 11, tw - 44, scale_alpha(C_TEXT_PRI, ta), app->toast);
+    }
+
+    /* Smooth Welcome-Back Fade Overlay When Returning From Game / Cinema */
+    if (app->resume_fade > 0.01f) {
+        ui_fill_rect(0, 0, SCREEN_W, SCREEN_H, (Color){8, 10, 17, (uint8_t)(app->resume_fade * 235.0f)});
     }
 
     ui_end_frame();
+}
+
+/* ---------- 8. LIVE LOADING, WELCOME, LAUNCH & POWER ANIMATIONS ---------- */
+static void draw_obsidian_crest(int cx, int cy, int r, double t, float alpha_f, Color ac1, Color ac2) {
+    ui_draw_glow(cx, cy, (int)(r * 2.1f), scale_alpha(ac1, 0.35f * alpha_f));
+    ui_draw_glow(cx + 18, cy + 12, (int)(r * 1.6f), scale_alpha(ac2, 0.25f * alpha_f));
+    ui_draw_circle(cx, cy, r, (Color){14, 20, 34, (uint8_t)(235 * alpha_f)});
+    ui_draw_circle(cx, cy, r - 3, (Color){18, 25, 42, (uint8_t)(220 * alpha_f)});
+
+    /* Rotating luminous orbital dots around crest */
+    for (int i = 0; i < 6; i++) {
+        double ang = t * 1.8 + i * (6.2831853 / 6.0);
+        int ox = cx + (int)(cos(ang) * (r + 12));
+        int oy = cy + (int)(sin(ang) * (r + 12));
+        Color dc = (i & 1) ? ac2 : ac1;
+        ui_draw_glow(ox, oy, 14, scale_alpha(dc, 0.55f * alpha_f));
+        ui_draw_circle(ox, oy, 4, scale_alpha(dc, alpha_f));
+    }
+
+    ui_draw_circle(cx, cy, 18, scale_alpha(ac1, 0.35f * alpha_f));
+    ui_draw_circle(cx, cy, 8, (Color){244, 248, 255, (uint8_t)(250 * alpha_f)});
+}
+
+void ui_render_loading_frame(double t_sec, int progress_pct, const char *stage_msg, Color ac1, Color ac2) {
+    if (progress_pct < 0) progress_pct = 0;
+    if (progress_pct > 100) progress_pct = 100;
+
+    ui_begin_frame(8, 10, 17, ac1.r, ac1.g, ac1.b, ac2.r, ac2.g, ac2.b);
+    draw_ambient_motes(t_sec, ac1, ac2);
+
+    draw_obsidian_crest(512, 254, 66, t_sec, 1.0f, ac1, ac2);
+
+    const char *brand = "DLIIIV OS";
+    ui_draw_text(FONT_HERO, 512 - ui_text_width(FONT_HERO, brand) / 2, 356, C_TEXT_PRI, brand);
+    const char *sub = "R36 ULTRA X  •  OBSIDIAN CONSOLE OS";
+    ui_draw_text(FONT_MONO, 512 - ui_text_width(FONT_MONO, sub) / 2, 418, C_TEXT_SEC, sub);
+
+    /* Sleek Pill Progress Track aligned cleanly with boot_logo.bmp (x=292, y=528, w=440, h=14) */
+    ui_fill_glass(292, 528, 440, 14, 7, (Color){16, 22, 36, 245}, C_GLASS_RIM);
+    int fw = (434 * progress_pct) / 100;
+    if (fw < 24) fw = 24;
+    ui_fill_rrect(295, 531, fw, 8, 4, ac1);
+    /* Sweeping luminous highlight inside bar */
+    float sh_x = 295.0f + (float)fmod(t_sec * 310.0, (double)fw);
+    ui_draw_glow((int)sh_x, 535, 22, (Color){240, 252, 255, 160});
+
+    char cap[96];
+    snprintf(cap, sizeof(cap), "%s  (%d%%)", (stage_msg && stage_msg[0]) ? stage_msg : "Preparing Console...", progress_pct);
+    ui_draw_text_clip(FONT_MONO, 512 - ui_text_width(FONT_MONO, cap) / 2, 566, 620, C_TEXT_SEC, cap);
+
+    ui_end_frame();
+}
+
+void ui_play_welcome_screen(AppState *app) {
+    Color ac1 = rgb_accent(&app->rgb, true);
+    Color ac2 = rgb_accent(&app->rgb, false);
+
+    char greet[32], headline[80];
+    time_greeting(greet, sizeof(greet));
+    snprintf(headline, sizeof(headline), "%s  •  Welcome Back", greet);
+
+    char p1[40], p2[40], p3[40];
+    snprintf(p1, sizeof(p1), "%d Consoles", app->lib.sys_count);
+    snprintf(p2, sizeof(p2), "%d Games Ready", app->lib.game_count);
+    snprintf(p3, sizeof(p3), "%d Music  •  %d Cinema", app->media.track_count, app->media.movie_count);
+
+    uint32_t t0 = ui_ticks();
+    const double total_s = 1.35;
+    bool held[24] = {0}, pressed[24] = {0};
+    float lx = 0, ly = 0, rx = 0, ry = 0;
+
+    for (;;) {
+        uint32_t now = ui_ticks();
+        double elapsed = (now - t0) / 1000.0;
+        if (elapsed >= total_s) break;
+
+        bool quit_req = false;
+        ui_poll_inputs(held, pressed, &lx, &ly, &rx, &ry, &quit_req);
+        if (quit_req || pressed[ACT_A] || pressed[ACT_B] || pressed[ACT_START] || pressed[ACT_X] || pressed[ACT_Y]) {
+            break;
+        }
+
+        /* Synchronized harmonic wave on physical joystick rings */
+        uint8_t leds[8][3];
+        RgbConfig wcfg = app->rgb;
+        if (wcfg.style != RGB_STYLE_OFF) {
+            wcfg.style = RGB_STYLE_CHASE;
+            rgb_compute_8leds(&wcfg, elapsed * 1.4, 0.5f, leds);
+            rgb_hw_preview_leds(leds);
+        }
+
+        float p = (float)(elapsed / total_s);
+        float enter_e = ease_out_back(p < 0.35f ? p / 0.35f : 1.0f);
+        float cards_e = ease_out_cubic(p > 0.22f ? (p - 0.22f) / 0.35f : 0.0f);
+        float fade_out = (p > 0.78f) ? (1.0f - (p - 0.78f) / 0.22f) : 1.0f;
+
+        ui_begin_frame(8, 10, 17, ac1.r, ac1.g, ac1.b, ac2.r, ac2.g, ac2.b);
+        draw_ambient_motes(elapsed + 2.0, ac1, ac2);
+
+        int crest_r = (int)lroundf(72.0f * (0.45f + 0.55f * enter_e));
+        draw_obsidian_crest(512, 240, crest_r, elapsed + 1.0, fade_out, ac1, ac2);
+
+        int ty_off = (int)lroundf((1.0f - enter_e) * 24.0f);
+        const char *brand = "DLIIIV OS";
+        ui_draw_text(FONT_HERO, 512 - ui_text_width(FONT_HERO, brand) / 2, 344 + ty_off, scale_alpha(C_TEXT_PRI, fade_out), brand);
+
+        if (cards_e > 0.01f) {
+            int gy = 398 + (int)lroundf((1.0f - cards_e) * 18.0f);
+            float ca = cards_e * fade_out;
+            ui_draw_text(FONT_TITLE, 512 - ui_text_width(FONT_TITLE, headline) / 2, gy, scale_alpha(ac1, ca), headline);
+
+            const char *pills[3] = {p1, p2, p3};
+            int pw = 210, gap = 16, sx = 512 - (3 * pw + 2 * gap) / 2;
+            int py = 466 + (int)lroundf((1.0f - cards_e) * 26.0f);
+            for (int i = 0; i < 3; i++) {
+                Color pc = (i == 1) ? ac2 : ac1;
+                ui_fill_glass(sx + i * (pw + gap), py, pw, 48, 14,
+                              scale_alpha(C_GLASS_ALT, ca), scale_alpha(pc, 0.7f * ca));
+                int tw = ui_text_width(FONT_MONO, pills[i]);
+                ui_draw_text_clip(FONT_MONO, sx + i * (pw + gap) + (pw - tw) / 2, py + 17, pw - 20,
+                                  scale_alpha(C_TEXT_PRI, ca), pills[i]);
+            }
+            const char *skip = "Press any button to continue";
+            ui_draw_text(FONT_SMALL, 512 - ui_text_width(FONT_SMALL, skip) / 2, 650, scale_alpha(C_TEXT_DIM, 0.75f * ca), skip);
+        }
+
+        ui_end_frame();
+        if (!ui_has_vsync()) ui_sleep_ms(16);
+    }
+
+    rgb_hw_release_preview();
+    app->anim_t += total_s;
+    app->tab_anim = 0.45f;
+}
+
+void ui_play_launch_anim(AppState *app, const char *title, const char *subtitle, const char *img_path) {
+    Color ac1 = rgb_accent(&app->rgb, true);
+    Color ac2 = rgb_accent(&app->rgb, false);
+
+    if (app->settings.ui_haptics) {
+        int amp = app->settings.rumble_pct > 0 ? (app->settings.rumble_pct * 3) / 4 : 45;
+        ui_rumble_pulse(amp > 100 ? 100 : amp, 40);
+    }
+
+    uint32_t t0 = ui_ticks();
+    const double total_s = 0.44;
+    for (;;) {
+        double elapsed = (ui_ticks() - t0) / 1000.0;
+        if (elapsed >= total_s) break;
+        float p = (float)(elapsed / total_s);
+        float pop = ease_out_back(p < 0.55f ? p / 0.55f : 1.0f);
+        float fade_out = (p > 0.76f) ? ((p - 0.76f) / 0.24f) : 0.0f;
+
+        ui_begin_frame(8, 10, 17, ac1.r, ac1.g, ac1.b, ac2.r, ac2.g, ac2.b);
+        draw_ambient_motes(app->anim_t + elapsed, ac1, ac2);
+
+        int cw = (int)lroundf(440.0f + 120.0f * pop);
+        int ch = (int)lroundf(250.0f + 70.0f * pop);
+        int cx = (SCREEN_W - cw) / 2;
+        int cy = (SCREEN_H - ch) / 2;
+
+        ui_draw_glow(512, 384, cw / 2 + 50, scale_alpha(ac1, 0.35f * (1.0f - fade_out * 0.5f)));
+        ui_fill_glass(cx, cy, cw, ch, 22, C_GLASS_ALT, ac1);
+
+        int art_w = 136, art_h = 166;
+        int ax = cx + 28, ay = cy + (ch - art_h) / 2;
+        ui_fill_rrect(ax, ay, art_w, art_h, 12, (Color){10, 14, 24, 240});
+        draw_card_art(img_path, ax + 6, ay + 6, art_w - 12, art_h - 12, 8, "▶", elapsed, ac1, false);
+
+        int tx = ax + art_w + 26;
+        int tw = cw - (tx - cx) - 24;
+        const char *tag = "LAUNCHING";
+        ui_fill_rrect(tx, cy + 46, 112, 24, 7, (Color){ac1.r, ac1.g, ac1.b, 44});
+        ui_draw_text(FONT_MONO, tx + 12, cy + 51, ac1, tag);
+        ui_draw_text_wrap(FONT_TITLE, tx, cy + 88, tw, 2, 28, C_TEXT_PRI, title ? title : "Starting Title");
+        ui_draw_text_clip(FONT_BODY, tx, cy + 162, tw, C_TEXT_SEC, subtitle ? subtitle : "Preparing Hardware Pipeline...");
+
+        /* Energy progress bar */
+        int bx = tx, by = cy + ch - 62, bw = tw;
+        ui_fill_rrect(bx, by, bw, 10, 5, (Color){255, 255, 255, 24});
+        ui_fill_rrect(bx, by, (int)(bw * ease_out_cubic(p)), 10, 5, ac1);
+
+        if (fade_out > 0.01f) {
+            ui_fill_rect(0, 0, SCREEN_W, SCREEN_H, (Color){4, 6, 10, (uint8_t)(255.0f * fade_out)});
+        }
+        ui_end_frame();
+        if (!ui_has_vsync()) ui_sleep_ms(16);
+    }
+}
+
+void ui_play_power_anim(AppState *app, bool is_reboot) {
+    Color ac1 = rgb_accent(&app->rgb, true);
+    Color ac2 = rgb_accent(&app->rgb, false);
+
+    if (app->settings.ui_haptics) ui_rumble_pulse(60, 55);
+
+    uint32_t t0 = ui_ticks();
+    const double total_s = 1.15;
+    for (;;) {
+        double elapsed = (ui_ticks() - t0) / 1000.0;
+        if (elapsed >= total_s) break;
+        float p = (float)(elapsed / total_s);
+
+        /* Synchronize joystick LEDs with shutdown/reboot motion */
+        uint8_t leds[8][3];
+        RgbConfig pcfg = app->rgb;
+        if (is_reboot) {
+            if (pcfg.style == RGB_STYLE_OFF) pcfg.style = RGB_STYLE_SOLID;
+            pcfg.style = RGB_STYLE_CHASE;
+            rgb_compute_8leds(&pcfg, elapsed * 2.5, 0.7f, leds);
+        } else {
+            pcfg.brightness = (int)lroundf((float)app->rgb.brightness * (1.0f - p));
+            if (pcfg.brightness < 1) {
+                memset(leds, 0, sizeof(leds));
+            } else {
+                rgb_compute_8leds(&pcfg, elapsed, 0.0f, leds);
+            }
+        }
+        rgb_hw_preview_leds(leds);
+
+        ui_begin_frame(8, 10, 17, ac1.r, ac1.g, ac1.b, ac2.r, ac2.g, ac2.b);
+
+        if (is_reboot) {
+            float fade_end = (p > 0.75f) ? (1.0f - (p - 0.75f) / 0.25f) : 1.0f;
+            draw_ambient_motes(app->anim_t + elapsed, ac1, ac2);
+            draw_obsidian_crest(512, 270, 66, elapsed * 3.0, fade_end, ac1, ac2);
+            const char *t1 = "RESTARTING DLIIIV OS";
+            const char *t2 = "Saving system state & syncing SD card...";
+            ui_draw_text(FONT_HERO, 512 - ui_text_width(FONT_HERO, t1) / 2, 384, scale_alpha(C_TEXT_PRI, fade_end), t1);
+            ui_draw_text(FONT_BODY, 512 - ui_text_width(FONT_BODY, t2) / 2, 434, scale_alpha(C_TEXT_SEC, fade_end), t2);
+        } else {
+            /* Graceful CRT/Obsidian radial iris close */
+            float open_f = 1.0f - ease_out_cubic(p < 0.78f ? p / 0.78f : 1.0f);
+            float txt_a = (p < 0.65f) ? (1.0f - p / 0.65f) : 0.0f;
+            int rad = (int)lroundf(420.0f * open_f);
+            if (rad > 4) {
+                ui_draw_glow(512, 340, rad, scale_alpha(ac1, 0.35f));
+                ui_draw_circle(512, 340, rad / 4 > 4 ? rad / 4 : 4, scale_alpha(ac1, 0.55f));
+            } else {
+                ui_fill_rect(0, 0, SCREEN_W, SCREEN_H, (Color){0, 0, 0, 255});
+            }
+            if (txt_a > 0.01f) {
+                const char *t1 = "POWERING OFF";
+                const char *t2 = "See you next session";
+                ui_draw_text(FONT_HERO, 512 - ui_text_width(FONT_HERO, t1) / 2, 322, scale_alpha(C_TEXT_PRI, txt_a), t1);
+                ui_draw_text(FONT_BODY, 512 - ui_text_width(FONT_BODY, t2) / 2, 372, scale_alpha(C_TEXT_SEC, txt_a), t2);
+            }
+        }
+
+        ui_end_frame();
+        if (!ui_has_vsync()) ui_sleep_ms(16);
+    }
+
+    if (!is_reboot) {
+        /* Hold clean pure black screen right before halt */
+        ui_begin_frame(0, 0, 0, 0, 0, 0, 0, 0, 0);
+        ui_fill_rect(0, 0, SCREEN_W, SCREEN_H, (Color){0, 0, 0, 255});
+        ui_end_frame();
+    } else {
+        rgb_hw_release_preview();
+    }
 }

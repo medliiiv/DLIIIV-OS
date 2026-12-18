@@ -503,6 +503,8 @@ void lib_scan_all(GameLibrary *lib) {
     lib->vis_sys_cached = -1;
     lib->vis_count = 0;
     lib->vis_gen++;
+    lib->scan_progress = 6;
+    snprintf(lib->scan_stage, sizeof(lib->scan_stage), "Discovering Console Folders...");
 
 #ifndef _WIN32
     /* Build candidate populated systems ordered cleanly by console priority */
@@ -585,6 +587,8 @@ void lib_scan_all(GameLibrary *lib) {
     if (cand_n > 1) qsort(cands, (size_t)cand_n, sizeof(SortSys), cmp_sort_sys);
 
     for (int i = 0; i < cand_n; i++) {
+        lib->scan_progress = 14 + ((i + 1) * 70) / (cand_n > 0 ? cand_n : 1);
+        snprintf(lib->scan_stage, sizeof(lib->scan_stage), "Indexing %.32s...", cands[i].sys.fullname);
         lib->systems[lib->sys_count] = cands[i].sys;
         int idx = lib->sys_count++;
         scan_one_system(lib, idx);
@@ -595,6 +599,8 @@ void lib_scan_all(GameLibrary *lib) {
         }
     }
 
+    lib->scan_progress = 88;
+    snprintf(lib->scan_stage, sizeof(lib->scan_stage), "Loading Favorites & Spotlight...");
     load_favorites_and_recents(lib);
 
     /* If user has no recents yet, populate Spotlight with signature curated ports */

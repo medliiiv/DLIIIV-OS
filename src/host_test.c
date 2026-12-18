@@ -13,6 +13,7 @@ uint32_t ui_audio_queued_bytes(void) { return 0; }
 void ui_audio_clear(void) {}
 void ui_audio_pause(bool p) { (void)p; }
 void ui_invalidate_image_tex(const char *p) { (void)p; }
+bool ui_image_is_loading(const char *p) { (void)p; return false; }
 void ui_clear_image_cache(void) {}
 bool ui_has_vsync(void) { return true; }
 void ui_suspend_video(void) {}
@@ -41,7 +42,7 @@ int main(void) {
     CHECK(G_RGB_PRESETS_COUNT == 36);
     CHECK(G_SYS_DEFS_COUNT == 140);
     CHECK(SYS_SETTING_COUNT == 34);
-    CHECK(TEX_CACHE_CAP == 64);
+    CHECK(TEX_CACHE_CAP == 48);
     CHECK(rgb_parse_style(rgb_style_name(RGB_STYLE_RAINBOW)) == RGB_STYLE_RAINBOW);
     CHECK(rgb_parse_style(rgb_style_name(RGB_STYLE_SYNTH)) == RGB_STYLE_SYNTH);
     CHECK(rgb_parse_style(rgb_style_name(RGB_STYLE_OFF)) == RGB_STYLE_OFF);
