@@ -841,9 +841,11 @@ void sys_perf_sample(PerfTelemetry *pt, const SysStatus *sys, double dt_sec) {
     static double s_accum = 0.5;
     s_accum += dt_sec;
     if (s_accum < 0.5) return;
+    double elapsed = s_accum;
     s_accum = 0.0;
 
 #ifndef _WIN32
+    bool copied = false;
     if (g_tel_started) {
         pthread_mutex_lock(&g_tel_mtx);
         if (g_tel_have_perf) {
@@ -859,11 +861,18 @@ void sys_perf_sample(PerfTelemetry *pt, const SysStatus *sys, double dt_sec) {
             pt->wifi_dbm     = g_tel_perf.wifi_dbm;
             pt->net_rx_kbps  = g_tel_perf.net_rx_kbps;
             pt->net_tx_kbps  = g_tel_perf.net_tx_kbps;
+            copied = true;
         }
         pthread_mutex_unlock(&g_tel_mtx);
     }
+    if (!copied) {
+        SysStatus tmp_s;
+        memset(&tmp_s, 0, sizeof(tmp_s));
+        sample_fast_hw_now(&tmp_s, pt, elapsed);
+    }
     if (sys && sys->wifi_up && pt->wifi_sig_pct == 0) pt->wifi_sig_pct = 75;
 #else
+    (void)elapsed;
     (void)sys;
     pt->cpu_pct = 18;
     pt->cpu_mhz = 1296;
