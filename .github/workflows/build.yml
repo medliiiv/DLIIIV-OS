@@ -27,8 +27,8 @@ jobs:
 
       - name: Verify ELF64 AArch64 targets
         run: |
-          file build/dliiiv-os build/dliiiv-rgb build/dliiiv-splash
-          readelf -d build/dliiiv-os build/dliiiv-rgb build/dliiiv-splash
+          file build/dliiiv-os build/dliiiv-rgb build/dliiiv-splash build/dliiiv-powerd
+          readelf -d build/dliiiv-os build/dliiiv-rgb build/dliiiv-splash build/dliiiv-powerd
 
       - name: Run host unit tests
         run: make test
@@ -36,7 +36,7 @@ jobs:
       - name: Package DLIIIV OS Release Bundle
         run: |
           mkdir -p dist/dliiiv/assets/fonts
-          cp build/dliiiv-os build/dliiiv-rgb build/dliiiv-splash dist/dliiiv/
+          cp build/dliiiv-os build/dliiiv-rgb build/dliiiv-splash build/dliiiv-powerd dist/dliiiv/
           cp assets/fonts/*.ttf dist/dliiiv/assets/fonts/
           cp README.md LICENSE docs/R36_ULTRA_X_HARDWARE.txt dist/
           tar -czf dliiiv-os-aarch64.tar.gz -C dist .
