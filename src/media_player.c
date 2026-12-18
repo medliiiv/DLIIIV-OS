@@ -13,6 +13,7 @@
 #include <fcntl.h>
 #include <dirent.h>
 #include <signal.h>
+#include <pthread.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <errno.h>
@@ -21,6 +22,48 @@
 #ifndef _WIN32
 static pid_t g_ff_pid = -1;
 static int   g_ff_fd  = -1;
+
+static void media_shell_quote(const char *src, char *dst, size_t cap) {
+    size_t o = 0;
+    if (o + 1 < cap) dst[o++] = '\'';
+    for (size_t i = 0; src && src[i]; i++) {
+        if (src[i] == '\'') {
+            if (o + 4 >= cap) break;
+            memcpy(dst + o, "'\\''", 4);
+            o += 4;
+        } else {
+            if (o + 1 >= cap) break;
+            dst[o++] = src[i];
+        }
+    }
+    if (o + 1 < cap) dst[o++] = '\'';
+    dst[o] = '\0';
+}
+
+/* Async background movie poster thumbnailer (never blocks Cinema UI) */
+static pthread_t g_th_thread;
+static bool      g_th_active = false;
+static bool      g_th_done = false;
+static int       g_th_idx = -1;
+static int       g_th_next = 0;
+static char      g_th_src[256];
+static char      g_th_dst[256];
+static pthread_mutex_t g_th_mtx = PTHREAD_MUTEX_INITIALIZER;
+
+static void *movie_thumb_worker(void *arg) {
+    (void)arg;
+    char q_in[320], q_out[320], cmd[720];
+    media_shell_quote(g_th_src, q_in, sizeof(q_in));
+    media_shell_quote(g_th_dst, q_out, sizeof(q_out));
+    snprintf(cmd, sizeof(cmd),
+             "ffmpeg -y -v quiet -ss 00:00:05 -i %s -frames:v 1 -vf \"scale=360:-1\" %s 2>/dev/null",
+             q_in, q_out);
+    if (system(cmd) != 0) {}
+    pthread_mutex_lock(&g_th_mtx);
+    g_th_done = true;
+    pthread_mutex_unlock(&g_th_mtx);
+    return NULL;
+}
 #endif
 
 static void trim_tail(char *s) {
@@ -239,27 +282,47 @@ static void scan_movie_dir(MediaState *ms, const char *dir_path) {
 
 void media_ensure_next_movie_thumb(MediaState *ms) {
 #ifndef _WIN32
-    static int s_checked_up_to = 0;
-    if (ms->movie_count <= 0) { s_checked_up_to = 0; return; }
-    if (s_checked_up_to >= ms->movie_count) return;
-    int idx = s_checked_up_to++;
-    MovieEntry *mv = &ms->movies[idx];
-    if (mv->thumb_path[0]) return;
-    char dir[192], stem[128], tdir[220], out[256];
-    parse_stem(mv->file_path, dir, sizeof(dir), stem, sizeof(stem));
-    snprintf(tdir, sizeof(tdir), "%s/.thumbs", dir);
-    mkdir(tdir, 0755);
-    snprintf(out, sizeof(out), "%s/%s.jpg", tdir, stem);
-    if (!file_ok(out)) {
-        char cmd[600];
-        snprintf(cmd, sizeof(cmd),
-                 "ffmpeg -y -v quiet -ss 00:00:05 -i \"%s\" -frames:v 1 -vf \"scale=360:-1\" \"%s\" 2>/dev/null",
-                 mv->file_path, out);
-        if (system(cmd) != 0) {}
+    if (ms->movie_count <= 0) { g_th_next = 0; return; }
+
+    if (g_th_active) {
+        bool finished = false;
+        pthread_mutex_lock(&g_th_mtx);
+        finished = g_th_done;
+        pthread_mutex_unlock(&g_th_mtx);
+        if (!finished) return;
+
+        pthread_join(g_th_thread, NULL);
+        g_th_active = false;
+        g_th_done = false;
+        if (g_th_idx >= 0 && g_th_idx < ms->movie_count && file_ok(g_th_dst)) {
+            ui_invalidate_image_tex(g_th_dst);
+            snprintf(ms->movies[g_th_idx].thumb_path, sizeof(ms->movies[g_th_idx].thumb_path), "%s", g_th_dst);
+        }
+        g_th_idx = -1;
     }
-    if (file_ok(out)) {
-        ui_invalidate_image_tex(out);
-        snprintf(mv->thumb_path, sizeof(mv->thumb_path), "%s", out);
+
+    while (g_th_next < ms->movie_count) {
+        int idx = g_th_next++;
+        MovieEntry *mv = &ms->movies[idx];
+        if (mv->thumb_path[0]) continue;
+        char dir[192], stem[128], tdir[220], out[256];
+        parse_stem(mv->file_path, dir, sizeof(dir), stem, sizeof(stem));
+        snprintf(tdir, sizeof(tdir), "%s/.thumbs", dir);
+        mkdir(tdir, 0755);
+        snprintf(out, sizeof(out), "%s/%s.jpg", tdir, stem);
+        if (file_ok(out)) {
+            ui_invalidate_image_tex(out);
+            snprintf(mv->thumb_path, sizeof(mv->thumb_path), "%s", out);
+            continue;
+        }
+        g_th_idx = idx;
+        g_th_done = false;
+        snprintf(g_th_src, sizeof(g_th_src), "%s", mv->file_path);
+        snprintf(g_th_dst, sizeof(g_th_dst), "%s", out);
+        if (pthread_create(&g_th_thread, NULL, movie_thumb_worker, NULL) == 0) {
+            g_th_active = true;
+        }
+        break;
     }
 #else
     (void)ms;
@@ -274,12 +337,16 @@ void media_init(MediaState *ms) {
 void media_scan(MediaState *ms) {
     ms->track_count = 0;
     ms->movie_count = 0;
+#ifndef _WIN32
+    g_th_next = 0;
+#endif
 
     const char *mdirs[] = {"/roms/music", "/roms2/music", "/roms/BGM", "/roms/bgmusic", NULL};
     for (int i = 0; mdirs[i]; i++) scan_music_dir(ms, mdirs[i]);
 
     const char *vdirs[] = {"/roms/movies", "/roms2/movies", "/roms/videos", "/roms/mplayer", NULL};
     for (int i = 0; vdirs[i]; i++) scan_movie_dir(ms, vdirs[i]);
+    if (ms->cur_track >= ms->track_count) ms->cur_track = -1;
 }
 
 static void kill_ffmpeg_pipe(void) {
@@ -343,11 +410,12 @@ void media_play_track(MediaState *ms, int idx) {
     MusicTrack *tr = &ms->tracks[idx];
 
 #ifndef _WIN32
-    /* Probe metadata & extract embedded art into /tmp/dliiiv_album.jpg */
-    char cmd[512], line[256];
+    /* Probe metadata & extract embedded art safely with shell single-quoting */
+    char q_in[320], cmd[640], line[256];
+    media_shell_quote(tr->file_path, q_in, sizeof(q_in));
     snprintf(cmd, sizeof(cmd),
              "ffprobe -v error -show_entries format=duration:format_tags=title,artist,album "
-             "-of default=noprint_wrappers=1 \"%s\" 2>/dev/null", tr->file_path);
+             "-of default=noprint_wrappers=1 %s 2>/dev/null", q_in);
     FILE *pf = popen(cmd, "r");
     if (pf) {
         while (fgets(line, sizeof(line), pf)) {
@@ -370,8 +438,8 @@ void media_play_track(MediaState *ms, int idx) {
         const char *tmp_art = "/tmp/dliiiv_album.jpg";
         unlink(tmp_art);
         snprintf(cmd, sizeof(cmd),
-                 "ffmpeg -y -v quiet -i \"%s\" -an -vcodec mjpeg -vf \"scale=320:-1\" \"%s\" 2>/dev/null",
-                 tr->file_path, tmp_art);
+                 "ffmpeg -y -v quiet -i %s -an -vcodec mjpeg -vf \"scale=320:-1\" '%s' 2>/dev/null",
+                 q_in, tmp_art);
         if (system(cmd) == 0 && file_ok(tmp_art)) {
             ui_invalidate_image_tex(tmp_art);
             snprintf(tr->cover_path, sizeof(tr->cover_path), "%s", tmp_art);
@@ -528,4 +596,11 @@ void media_launch_movie(MediaState *ms, int idx, const RgbConfig *rgb_cfg) {
 
 void media_shutdown(MediaState *ms) {
     media_stop_music(ms);
+#ifndef _WIN32
+    if (g_th_active) {
+        pthread_join(g_th_thread, NULL);
+        g_th_active = false;
+        g_th_done = false;
+    }
+#endif
 }

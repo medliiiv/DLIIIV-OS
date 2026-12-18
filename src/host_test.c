@@ -13,6 +13,8 @@ uint32_t ui_audio_queued_bytes(void) { return 0; }
 void ui_audio_clear(void) {}
 void ui_audio_pause(bool p) { (void)p; }
 void ui_invalidate_image_tex(const char *p) { (void)p; }
+void ui_clear_image_cache(void) {}
+bool ui_has_vsync(void) { return true; }
 void ui_suspend_video(void) {}
 bool ui_resume_video(void) { return true; }
 
@@ -38,6 +40,15 @@ int main(void) {
 
     CHECK(G_RGB_PRESETS_COUNT == 36);
     CHECK(G_SYS_DEFS_COUNT == 140);
+    CHECK(SYS_SETTING_COUNT == 34);
+    CHECK(TEX_CACHE_CAP == 64);
+    CHECK(rgb_parse_style(rgb_style_name(RGB_STYLE_RAINBOW)) == RGB_STYLE_RAINBOW);
+    CHECK(rgb_parse_style(rgb_style_name(RGB_STYLE_SYNTH)) == RGB_STYLE_SYNTH);
+    CHECK(rgb_parse_style(rgb_style_name(RGB_STYLE_OFF)) == RGB_STYLE_OFF);
+
+    sys_bg_start();
+    sys_bg_flush();
+    sys_bg_stop();
     bool found_ports = false, found_psp = false;
     for (int i = 0; i < G_SYS_DEFS_COUNT; i++) {
         if (strcmp(G_SYS_DEFS[i].name, "ports") == 0) found_ports = true;

@@ -10,6 +10,7 @@
 #include <dlfcn.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <pthread.h>
 #endif
 
 #define STB_IMAGE_IMPLEMENTATION
@@ -54,6 +55,7 @@ typedef union {
 #define DL_SDL_WINDOW_SHOWN     0x00000004u
 #define DL_SDL_RENDER_ACCEL     0x00000002u
 #define DL_SDL_RENDER_VSYNC     0x00000004u
+#define DL_SDL_BLEND_NONE       0
 #define DL_SDL_BLEND_BLEND      1
 #define DL_SDL_BLEND_ADD        2
 #define DL_SDL_TEX_STATIC       0
@@ -146,6 +148,12 @@ static SDL_Texture *g_tex_glow = NULL;
 static SDL_Texture *g_tex_corner = NULL;
 static SDL_Texture *g_tex_corner_ring = NULL;
 static SDL_Texture *g_tex_disk = NULL;
+static SDL_Texture *g_tex_bg = NULL;
+static bool         g_has_vsync = false;
+static bool         g_bg_valid = false;
+static uint8_t      g_bg_h1r, g_bg_h1g, g_bg_h1b;
+static uint8_t      g_bg_h2r, g_bg_h2g, g_bg_h2b;
+static int          g_bg_glow = -1;
 static int          g_glow_level = 1; /* 0=Subtle, 1=Vivid, 2=Max */
 
 /* ---------- Font Baking (VCR OSD Mono + JetBrains Mono Symbol Fallback) ---------- */
@@ -460,105 +468,310 @@ static void init_helper_textures(void) {
     }
 }
 
-/* ---------- Image Cache (LRU, max 44 decoded textures) ---------- */
+/* ---------- Async Background Image Cache (LRU, max TEX_CACHE_CAP textures) ---------- */
+enum {
+    TEX_EMPTY = 0,
+    TEX_QUEUED,
+    TEX_DECODING,
+    TEX_READY_UPLOAD,
+    TEX_LOADED,
+    TEX_FAILED
+};
+
 typedef struct {
     char         path[256];
     SDL_Texture *tex;
+    uint8_t     *pending_px;
     int          w, h;
+    bool         opaque;
+    int          state;
     uint32_t     last_used;
+    uint32_t     gen;
 } TexCacheEntry;
 
 static TexCacheEntry g_tex_cache[TEX_CACHE_CAP];
 static uint32_t      g_tex_clock = 1;
 
+#ifndef _WIN32
+static pthread_mutex_t g_img_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_img_cond = PTHREAD_COND_INITIALIZER;
+static pthread_t       g_img_thread;
+static bool            g_img_worker_started = false;
+static bool            g_img_stop = false;
+
+static void *img_worker_fn(void *arg) {
+    (void)arg;
+    for (;;) {
+        char path[256] = {0};
+        int slot = -1;
+        uint32_t my_gen = 0;
+
+        pthread_mutex_lock(&g_img_mtx);
+        for (;;) {
+            if (g_img_stop) {
+                pthread_mutex_unlock(&g_img_mtx);
+                return NULL;
+            }
+            /* LIFO priority: pick most recently visible queued slot */
+            uint32_t best_t = 0;
+            for (int i = 0; i < TEX_CACHE_CAP; i++) {
+                if (g_tex_cache[i].state == TEX_QUEUED && g_tex_cache[i].last_used >= best_t) {
+                    best_t = g_tex_cache[i].last_used;
+                    slot = i;
+                }
+            }
+            if (slot >= 0) break;
+            pthread_cond_wait(&g_img_cond, &g_img_mtx);
+        }
+
+        g_tex_cache[slot].state = TEX_DECODING;
+        snprintf(path, sizeof(path), "%s", g_tex_cache[slot].path);
+        my_gen = g_tex_cache[slot].gen;
+        pthread_mutex_unlock(&g_img_mtx);
+
+        int iw = 0, ih = 0, ch = 0;
+        uint8_t *px = stbi_load(path, &iw, &ih, &ch, 4);
+        bool opaque = (ch > 0 && ch < 4);
+
+        if (px && iw > 0 && ih > 0) {
+            /* Fast 2x2 downsample above 320px saves RK3326 RAM & GPU upload bandwidth */
+            while (iw > 320 || ih > 320) {
+                int nw = iw / 2, nh = ih / 2;
+                if (nw < 32 || nh < 32) break;
+                uint8_t *small = (uint8_t *)malloc((size_t)(nw * nh * 4));
+                if (!small) break;
+                for (int y = 0; y < nh; y++) {
+                    for (int x = 0; x < nw; x++) {
+                        int i0 = ((y * 2) * iw + (x * 2)) * 4;
+                        int i1 = ((y * 2) * iw + (x * 2 + 1)) * 4;
+                        int i2 = ((y * 2 + 1) * iw + (x * 2)) * 4;
+                        int i3 = ((y * 2 + 1) * iw + (x * 2 + 1)) * 4;
+                        int di = (y * nw + x) * 4;
+                        for (int c = 0; c < 4; c++) {
+                            small[di + c] = (uint8_t)(((int)px[i0+c] + px[i1+c] + px[i2+c] + px[i3+c]) >> 2);
+                        }
+                    }
+                }
+                free(px);
+                px = small;
+                iw = nw;
+                ih = nh;
+            }
+            if (!opaque) {
+                opaque = true;
+                int npix = iw * ih;
+                for (int p = 0; p < npix; p += 3) {
+                    if (px[p * 4 + 3] < 252) { opaque = false; break; }
+                }
+            }
+        } else if (px) {
+            stbi_image_free(px);
+            px = NULL;
+        }
+
+        pthread_mutex_lock(&g_img_mtx);
+        if (!g_img_stop && g_tex_cache[slot].gen == my_gen && g_tex_cache[slot].state == TEX_DECODING) {
+            if (px && iw > 0 && ih > 0) {
+                g_tex_cache[slot].pending_px = px;
+                g_tex_cache[slot].w = iw;
+                g_tex_cache[slot].h = ih;
+                g_tex_cache[slot].opaque = opaque;
+                g_tex_cache[slot].state = TEX_READY_UPLOAD;
+                px = NULL;
+            } else {
+                g_tex_cache[slot].state = TEX_FAILED;
+            }
+        }
+        pthread_mutex_unlock(&g_img_mtx);
+        if (px) free(px);
+    }
+}
+
+static void start_img_worker(void) {
+    if (g_img_worker_started) return;
+    g_img_stop = false;
+    if (pthread_create(&g_img_thread, NULL, img_worker_fn, NULL) == 0) {
+        g_img_worker_started = true;
+    }
+}
+
+static void stop_img_worker(void) {
+    if (!g_img_worker_started) return;
+    pthread_mutex_lock(&g_img_mtx);
+    g_img_stop = true;
+    pthread_cond_broadcast(&g_img_cond);
+    pthread_mutex_unlock(&g_img_mtx);
+    pthread_join(g_img_thread, NULL);
+    g_img_worker_started = false;
+}
+
+static void pump_ready_image_uploads(int budget) {
+    if (!g_ren) return;
+    for (int step = 0; step < budget; step++) {
+        int slot = -1;
+        uint8_t *px = NULL;
+        int iw = 0, ih = 0;
+        bool opaque = false;
+        uint32_t gen = 0;
+
+        pthread_mutex_lock(&g_img_mtx);
+        for (int i = 0; i < TEX_CACHE_CAP; i++) {
+            if (g_tex_cache[i].state == TEX_READY_UPLOAD) {
+                slot = i;
+                px = g_tex_cache[i].pending_px;
+                g_tex_cache[i].pending_px = NULL;
+                iw = g_tex_cache[i].w;
+                ih = g_tex_cache[i].h;
+                opaque = g_tex_cache[i].opaque;
+                gen = g_tex_cache[i].gen;
+                break;
+            }
+        }
+        pthread_mutex_unlock(&g_img_mtx);
+
+        if (slot < 0 || !px) break;
+
+        SDL_Texture *tex = S.CreateTexture(g_ren, DL_SDL_PIXEL_ABGR8888, DL_SDL_TEX_STATIC, iw, ih);
+        if (tex) {
+            S.UpdateTexture(tex, NULL, px, iw * 4);
+            S.SetTextureBlendMode(tex, opaque ? DL_SDL_BLEND_NONE : DL_SDL_BLEND_BLEND);
+        }
+        free(px);
+
+        pthread_mutex_lock(&g_img_mtx);
+        if (g_tex_cache[slot].gen == gen && g_tex_cache[slot].state == TEX_READY_UPLOAD) {
+            g_tex_cache[slot].tex = tex;
+            g_tex_cache[slot].state = tex ? TEX_LOADED : TEX_FAILED;
+            tex = NULL;
+        }
+        pthread_mutex_unlock(&g_img_mtx);
+        if (tex && S.DestroyTexture) S.DestroyTexture(tex);
+    }
+}
+#else
+static void start_img_worker(void) {}
+static void stop_img_worker(void) {}
+static void pump_ready_image_uploads(int budget) { (void)budget; }
+#endif
+
 static void clear_image_cache(void) {
+#ifndef _WIN32
+    pthread_mutex_lock(&g_img_mtx);
+#endif
     for (int i = 0; i < TEX_CACHE_CAP; i++) {
+        uint32_t next_gen = g_tex_cache[i].gen + 1;
         if (g_tex_cache[i].tex && S.DestroyTexture) {
             S.DestroyTexture(g_tex_cache[i].tex);
+            g_tex_cache[i].tex = NULL;
         }
-        memset(&g_tex_cache[i], 0, sizeof(g_tex_cache[i]));
+        if (g_tex_cache[i].pending_px) {
+            free(g_tex_cache[i].pending_px);
+            g_tex_cache[i].pending_px = NULL;
+        }
+        g_tex_cache[i].path[0] = '\0';
+        g_tex_cache[i].w = 0;
+        g_tex_cache[i].h = 0;
+        g_tex_cache[i].last_used = 0;
+        g_tex_cache[i].gen = next_gen;
+        if (g_tex_cache[i].state != TEX_DECODING) {
+            g_tex_cache[i].state = TEX_EMPTY;
+        }
     }
+#ifndef _WIN32
+    pthread_mutex_unlock(&g_img_mtx);
+#endif
+}
+
+void ui_clear_image_cache(void) {
+    clear_image_cache();
 }
 
 void ui_invalidate_image_tex(const char *path) {
     if (!path || !path[0]) return;
+#ifndef _WIN32
+    pthread_mutex_lock(&g_img_mtx);
+#endif
     for (int i = 0; i < TEX_CACHE_CAP; i++) {
         if (g_tex_cache[i].path[0] && strcmp(g_tex_cache[i].path, path) == 0) {
-            if (g_tex_cache[i].tex && S.DestroyTexture) S.DestroyTexture(g_tex_cache[i].tex);
-            memset(&g_tex_cache[i], 0, sizeof(g_tex_cache[i]));
+            uint32_t next_gen = g_tex_cache[i].gen + 1;
+            if (g_tex_cache[i].tex && S.DestroyTexture) {
+                S.DestroyTexture(g_tex_cache[i].tex);
+                g_tex_cache[i].tex = NULL;
+            }
+            if (g_tex_cache[i].pending_px) {
+                free(g_tex_cache[i].pending_px);
+                g_tex_cache[i].pending_px = NULL;
+            }
+            g_tex_cache[i].path[0] = '\0';
+            g_tex_cache[i].gen = next_gen;
+            if (g_tex_cache[i].state != TEX_DECODING) {
+                g_tex_cache[i].state = TEX_EMPTY;
+            }
         }
     }
+#ifndef _WIN32
+    pthread_mutex_unlock(&g_img_mtx);
+#endif
 }
 
 SDL_Texture *ui_get_image_tex(const char *path, int *out_w, int *out_h) {
     if (!g_ren || !path || !path[0]) return NULL;
+#ifndef _WIN32
+    pthread_mutex_lock(&g_img_mtx);
+#endif
     g_tex_clock++;
-    int empty_idx = -1, oldest_idx = 0;
+    int empty_idx = -1, oldest_idx = -1;
     uint32_t oldest_t = 0xFFFFFFFFu;
     for (int i = 0; i < TEX_CACHE_CAP; i++) {
         if (g_tex_cache[i].path[0] && strcmp(g_tex_cache[i].path, path) == 0) {
             g_tex_cache[i].last_used = g_tex_clock;
-            if (out_w) *out_w = g_tex_cache[i].w;
-            if (out_h) *out_h = g_tex_cache[i].h;
-            return g_tex_cache[i].tex;
+            if (g_tex_cache[i].state == TEX_LOADED && g_tex_cache[i].tex) {
+                SDL_Texture *ret = g_tex_cache[i].tex;
+                if (out_w) *out_w = g_tex_cache[i].w;
+                if (out_h) *out_h = g_tex_cache[i].h;
+#ifndef _WIN32
+                pthread_mutex_unlock(&g_img_mtx);
+#endif
+                return ret;
+            }
+#ifndef _WIN32
+            pthread_mutex_unlock(&g_img_mtx);
+#endif
+            return NULL;
         }
-        if (!g_tex_cache[i].path[0] && empty_idx < 0) empty_idx = i;
-        if (g_tex_cache[i].last_used < oldest_t) {
+        if (g_tex_cache[i].state == TEX_EMPTY && empty_idx < 0) empty_idx = i;
+        if (g_tex_cache[i].state != TEX_DECODING && g_tex_cache[i].last_used < oldest_t) {
             oldest_t = g_tex_cache[i].last_used;
             oldest_idx = i;
         }
     }
 
     int slot = empty_idx >= 0 ? empty_idx : oldest_idx;
-    if (g_tex_cache[slot].tex) S.DestroyTexture(g_tex_cache[slot].tex);
-    memset(&g_tex_cache[slot], 0, sizeof(g_tex_cache[slot]));
-    snprintf(g_tex_cache[slot].path, sizeof(g_tex_cache[slot].path), "%s", path);
-    g_tex_cache[slot].last_used = g_tex_clock;
-
-    int iw = 0, ih = 0, ch = 0;
-    uint8_t *px = stbi_load(path, &iw, &ih, &ch, 4);
-    if (!px || iw <= 0 || ih <= 0) {
-        if (px) stbi_image_free(px);
-        return NULL;
-    }
-
-    /* Downsample very large boxart (> 560px) to save RK3326 RAM & upload bandwidth */
-    while (iw > 560 || ih > 560) {
-        int nw = iw / 2, nh = ih / 2;
-        if (nw < 32 || nh < 32) break;
-        uint8_t *small = (uint8_t *)malloc((size_t)(nw * nh * 4));
-        if (!small) break;
-        for (int y = 0; y < nh; y++) {
-            for (int x = 0; x < nw; x++) {
-                int i0 = ((y * 2) * iw + (x * 2)) * 4;
-                int i1 = ((y * 2) * iw + (x * 2 + 1)) * 4;
-                int i2 = ((y * 2 + 1) * iw + (x * 2)) * 4;
-                int i3 = ((y * 2 + 1) * iw + (x * 2 + 1)) * 4;
-                int di = (y * nw + x) * 4;
-                for (int c = 0; c < 4; c++) {
-                    small[di + c] = (uint8_t)(((int)px[i0+c] + px[i1+c] + px[i2+c] + px[i3+c]) >> 2);
-                }
-            }
+    if (slot >= 0) {
+        if (g_tex_cache[slot].tex && S.DestroyTexture) {
+            S.DestroyTexture(g_tex_cache[slot].tex);
+            g_tex_cache[slot].tex = NULL;
         }
-        stbi_image_free(px);
-        px = small;
-        iw = nw;
-        ih = nh;
+        if (g_tex_cache[slot].pending_px) {
+            free(g_tex_cache[slot].pending_px);
+            g_tex_cache[slot].pending_px = NULL;
+        }
+        g_tex_cache[slot].gen++;
+        snprintf(g_tex_cache[slot].path, sizeof(g_tex_cache[slot].path), "%s", path);
+        g_tex_cache[slot].last_used = g_tex_clock;
+        g_tex_cache[slot].w = 0;
+        g_tex_cache[slot].h = 0;
+        g_tex_cache[slot].state = TEX_QUEUED;
+#ifndef _WIN32
+        pthread_cond_signal(&g_img_cond);
+#endif
     }
-
-    SDL_Texture *tex = S.CreateTexture(g_ren, DL_SDL_PIXEL_ABGR8888, DL_SDL_TEX_STATIC, iw, ih);
-    if (tex) {
-        S.UpdateTexture(tex, NULL, px, iw * 4);
-        S.SetTextureBlendMode(tex, DL_SDL_BLEND_BLEND);
-    }
-    free(px); /* Works for both stbi_load malloc & our downsample malloc */
-
-    g_tex_cache[slot].tex = tex;
-    g_tex_cache[slot].w = iw;
-    g_tex_cache[slot].h = ih;
-    if (out_w) *out_w = iw;
-    if (out_h) *out_h = ih;
-    return tex;
+#ifndef _WIN32
+    pthread_mutex_unlock(&g_img_mtx);
+#endif
+    if (out_w) *out_w = 0;
+    if (out_h) *out_h = 0;
+    return NULL;
 }
 
 /* ---------- Init / Shutdown / DRM Handoff ---------- */
@@ -624,8 +837,10 @@ bool ui_resume_video(void) {
         return false;
     }
 
+    g_has_vsync = true;
     g_ren = S.CreateRenderer(g_win, -1, DL_SDL_RENDER_ACCEL | DL_SDL_RENDER_VSYNC);
     if (!g_ren) {
+        g_has_vsync = false;
         g_ren = S.CreateRenderer(g_win, -1, DL_SDL_RENDER_ACCEL);
     }
     if (!g_ren) {
@@ -642,7 +857,13 @@ bool ui_resume_video(void) {
 
     init_helper_textures();
     init_fonts();
+    start_img_worker();
+    g_bg_valid = false;
     return true;
+}
+
+bool ui_has_vsync(void) {
+    return g_has_vsync;
 }
 
 bool ui_init(void) {
@@ -650,9 +871,12 @@ bool ui_init(void) {
 }
 
 void ui_suspend_video(void) {
+    stop_img_worker();
     ui_audio_close();
     clear_image_cache();
     destroy_fonts();
+    if (g_tex_bg)          { S.DestroyTexture(g_tex_bg); g_tex_bg = NULL; }
+    g_bg_valid = false;
     if (g_tex_glow)        { S.DestroyTexture(g_tex_glow); g_tex_glow = NULL; }
     if (g_tex_corner)      { S.DestroyTexture(g_tex_corner); g_tex_corner = NULL; }
     if (g_tex_corner_ring) { S.DestroyTexture(g_tex_corner_ring); g_tex_corner_ring = NULL; }
@@ -693,32 +917,79 @@ void ui_draw_busy_overlay(const char *title, const char *subtitle) {
     S.RenderPresent(g_ren);
 }
 
+/* Pre-bake 256x192 opaque background + 3 ambient halos into ONE static texture (zero per-frame overdraw) */
+static void rebuild_bg_texture(uint8_t h1_r, uint8_t h1_g, uint8_t h1_b,
+                               uint8_t h2_r, uint8_t h2_g, uint8_t h2_b) {
+    const int bw = 256, bh = 192;
+    if (!g_tex_bg && g_ren) {
+        g_tex_bg = S.CreateTexture(g_ren, DL_SDL_PIXEL_ABGR8888, DL_SDL_TEX_STATIC, bw, bh);
+        if (g_tex_bg) S.SetTextureBlendMode(g_tex_bg, DL_SDL_BLEND_NONE);
+    }
+    if (!g_tex_bg) return;
+
+    static uint8_t px[256 * 192 * 4];
+    float ha1 = (g_glow_level == 0 ? 18.0f : (g_glow_level == 2 ? 64.0f : 38.0f)) / 255.0f;
+    float ha2 = (g_glow_level == 0 ? 16.0f : (g_glow_level == 2 ? 56.0f : 34.0f)) / 255.0f;
+    const float ha3 = 20.0f / 255.0f;
+
+    for (int y = 0; y < bh; y++) {
+        float fy = (float)y / (float)(bh - 1);
+        float curve = 1.0f - fabsf(fy - 0.5f) * 2.0f;
+        float br = 8.0f + curve * 5.0f;
+        float bg = 10.0f + curve * 5.0f;
+        float bb = 16.0f + curve * 10.0f;
+        for (int x = 0; x < bw; x++) {
+            float rr = br, gg = bg, bbb = bb;
+
+            float d1 = sqrtf((x - 32.5f) * (x - 32.5f) + (y - 35.0f) * (y - 35.0f)) / 105.0f;
+            if (d1 < 1.0f) {
+                float w = powf(1.0f - d1, 2.35f) * ha1;
+                rr += (h1_r - rr) * w; gg += (h1_g - gg) * w; bbb += (h1_b - bbb) * w;
+            }
+            float d2 = sqrtf((x - 221.0f) * (x - 221.0f) + (y - 162.0f) * (y - 162.0f)) / 112.0f;
+            if (d2 < 1.0f) {
+                float w = powf(1.0f - d2, 2.35f) * ha2;
+                rr += (h2_r - rr) * w; gg += (h2_g - gg) * w; bbb += (h2_b - bbb) * w;
+            }
+            float d3 = sqrtf((x - 128.0f) * (x - 128.0f) + (y - 15.0f) * (y - 15.0f)) / 90.0f;
+            if (d3 < 1.0f) {
+                float w = powf(1.0f - d3, 2.35f) * ha3;
+                rr += (40.0f - rr) * w; gg += (95.0f - gg) * w; bbb += (190.0f - bbb) * w;
+            }
+
+            int idx = (y * bw + x) * 4;
+            px[idx + 0] = rr > 255.0f ? 255 : (uint8_t)rr;
+            px[idx + 1] = gg > 255.0f ? 255 : (uint8_t)gg;
+            px[idx + 2] = bbb > 255.0f ? 255 : (uint8_t)bbb;
+            px[idx + 3] = 255;
+        }
+    }
+    S.UpdateTexture(g_tex_bg, NULL, px, bw * 4);
+    g_bg_h1r = h1_r; g_bg_h1g = h1_g; g_bg_h1b = h1_b;
+    g_bg_h2r = h2_r; g_bg_h2g = h2_g; g_bg_h2b = h2_b;
+    g_bg_glow = g_glow_level;
+    g_bg_valid = true;
+}
+
 /* ---------- High-Level Drawing Primitives ---------- */
 void ui_begin_frame(uint8_t bg_r, uint8_t bg_g, uint8_t bg_b,
                     uint8_t h1_r, uint8_t h1_g, uint8_t h1_b,
                     uint8_t h2_r, uint8_t h2_g, uint8_t h2_b) {
     (void)bg_r; (void)bg_g; (void)bg_b;
-    S.SetRenderDrawColor(g_ren, 8, 10, 17, 255);
-    S.RenderClear(g_ren);
+    pump_ready_image_uploads(2);
 
-    /* Subtle obsidian depth gradient bands */
-    for (int band = 0; band < 12; band++) {
-        int y = (SCREEN_H * band) / 12;
-        int h = (SCREEN_H / 12) + 2;
-        uint8_t rr = (uint8_t)(8 + (band < 6 ? band : 11 - band) * 1);
-        uint8_t gg = (uint8_t)(10 + (band < 6 ? band : 11 - band) * 1);
-        uint8_t bb = (uint8_t)(16 + (band < 6 ? band : 11 - band) * 2);
-        S.SetRenderDrawColor(g_ren, rr, gg, bb, 255);
-        SDL_Rect rc = {0, y, SCREEN_W, h};
-        S.RenderFillRect(g_ren, &rc);
+    if (!g_bg_valid || g_bg_glow != g_glow_level ||
+        g_bg_h1r != h1_r || g_bg_h1g != h1_g || g_bg_h1b != h1_b ||
+        g_bg_h2r != h2_r || g_bg_h2g != h2_g || g_bg_h2b != h2_b) {
+        rebuild_bg_texture(h1_r, h1_g, h1_b, h2_r, h2_g, h2_b);
     }
 
-    /* Ambient Left + Right RGB corner halos (intensity scales with user setting) */
-    uint8_t ha1 = g_glow_level == 0 ? 18 : (g_glow_level == 2 ? 64 : 38);
-    uint8_t ha2 = g_glow_level == 0 ? 16 : (g_glow_level == 2 ? 56 : 34);
-    ui_draw_glow(130, 140, 420, (Color){h1_r, h1_g, h1_b, ha1});
-    ui_draw_glow(SCREEN_W - 140, SCREEN_H - 120, 450, (Color){h2_r, h2_g, h2_b, ha2});
-    ui_draw_glow(SCREEN_W / 2, 60, 360, (Color){40, 95, 190, 20});
+    if (g_tex_bg) {
+        S.RenderCopy(g_ren, g_tex_bg, NULL, NULL);
+    } else {
+        S.SetRenderDrawColor(g_ren, 8, 10, 17, 255);
+        S.RenderClear(g_ren);
+    }
 }
 
 void ui_end_frame(void) {
@@ -904,27 +1175,45 @@ void ui_draw_text(FontId fid, int x, int y, Color c, const char *utf8) {
 }
 
 void ui_draw_text_clip(FontId fid, int x, int y, int max_w, Color c, const char *utf8) {
-    if (!utf8 || !utf8[0] || max_w <= 12) return;
-    if (ui_text_width(fid, utf8) <= max_w) {
+    if (!utf8 || !utf8[0] || max_w <= 12 || fid < 0 || fid >= FONT_COUNT) return;
+    FontFace *ff = &g_fonts[fid];
+    if (!ff->tex) {
         ui_draw_text(fid, x, y, c, utf8);
         return;
     }
-    char buf[256];
-    snprintf(buf, sizeof(buf), "%s", utf8);
-    size_t len = strlen(buf);
-    while (len > 3) {
-        /* Step back whole UTF-8 char */
-        len--;
-        while (len > 0 && ((uint8_t)buf[len] & 0xC0) == 0x80) len--;
-        char test[260];
-        memcpy(test, buf, len);
-        memcpy(test + len, "...", 4);
-        if (ui_text_width(fid, test) <= max_w) {
-            ui_draw_text(fid, x, y, c, test);
-            return;
+
+    float ell_w = ff->glyphs['.' - 32].xadvance * 3.0f;
+    float w = 0.0f;
+    const char *p = utf8;
+    const char *fit_end = utf8;
+    bool overflow = false;
+    uint32_t cp;
+
+    while ((cp = utf8_next(&p)) != 0) {
+        if (cp == '\n' || cp == '\r') continue;
+        int idx = find_glyph_index(cp);
+        float adv = ff->glyphs[idx].xadvance;
+        if (w + adv <= (float)max_w - ell_w) {
+            fit_end = p;
+        }
+        w += adv;
+        if (w > (float)max_w) {
+            overflow = true;
+            break;
         }
     }
-    ui_draw_text(fid, x, y, c, "...");
+
+    if (!overflow) {
+        ui_draw_text(fid, x, y, c, utf8);
+        return;
+    }
+
+    size_t keep = (size_t)(fit_end - utf8);
+    if (keep > 250) keep = 250;
+    char out[256];
+    if (keep > 0) memcpy(out, utf8, keep);
+    memcpy(out + keep, "...", 4);
+    ui_draw_text(fid, x, y, c, out);
 }
 
 int ui_draw_text_wrap(FontId fid, int x, int y, int max_w, int max_lines, int line_h, Color c, const char *utf8) {
@@ -985,10 +1274,13 @@ void ui_draw_image_cover(SDL_Texture *tex, int tw, int th, int x, int y, int w, 
     if (src_h > th) src_h = th;
     SDL_Rect src = {(tw - src_w) / 2, (th - src_h) / 2, src_w, src_h};
     SDL_Rect dst = {x, y, w, h};
-    S.SetTextureAlphaMod(tex, alpha);
+    if (alpha < 255) {
+        S.SetTextureBlendMode(tex, DL_SDL_BLEND_BLEND);
+        S.SetTextureAlphaMod(tex, alpha);
+    }
     S.SetTextureColorMod(tex, 255, 255, 255);
     S.RenderCopy(g_ren, tex, &src, &dst);
-    S.SetTextureAlphaMod(tex, 255);
+    if (alpha < 255) S.SetTextureAlphaMod(tex, 255);
     (void)radius;
 }
 
@@ -1000,10 +1292,13 @@ void ui_draw_image_contain(SDL_Texture *tex, int tw, int th, int x, int y, int w
     int dw = (int)floorf(tw * scale);
     int dh = (int)floorf(th * scale);
     SDL_Rect dst = {x + (w - dw) / 2, y + (h - dh) / 2, dw, dh};
-    S.SetTextureAlphaMod(tex, alpha);
+    if (alpha < 255) {
+        S.SetTextureBlendMode(tex, DL_SDL_BLEND_BLEND);
+        S.SetTextureAlphaMod(tex, alpha);
+    }
     S.SetTextureColorMod(tex, 255, 255, 255);
     S.RenderCopy(g_ren, tex, NULL, &dst);
-    S.SetTextureAlphaMod(tex, 255);
+    if (alpha < 255) S.SetTextureAlphaMod(tex, 255);
 }
 
 /* ---------- Timing, Input Polling & Audio Streaming ---------- */

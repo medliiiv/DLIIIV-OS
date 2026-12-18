@@ -10,6 +10,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <dirent.h>
+#include <pthread.h>
 #include <sys/stat.h>
 #endif
 
@@ -225,7 +226,79 @@ void sys_load_remap(const char *sys_id_or_null, ButtonRemap *out) {
     fclose(f);
 }
 
+static int read_int_file(const char *path, int fallback) {
+    FILE *f = fopen(path, "r");
+    if (!f) return fallback;
+    int v = fallback;
+    if (fscanf(f, "%d", &v) != 1) v = fallback;
+    fclose(f);
+    return v;
+}
+
+static void read_str_file(const char *path, char *out, size_t cap, const char *fallback) {
+    snprintf(out, cap, "%s", fallback);
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    if (fgets(out, (int)cap, f)) {
+        char *nl = strpbrk(out, "\r\n");
+        if (nl) *nl = '\0';
+    }
+    fclose(f);
+}
+
 #ifndef _WIN32
+static bool write_str_file_direct(const char *path, const char *val) {
+    FILE *f = fopen(path, "w");
+    if (!f) return false;
+    bool ok = (fputs(val, f) >= 0);
+    if (fclose(f) != 0) ok = false;
+    return ok;
+}
+
+static void run_cmd_capture(const char *cmd, char *out, size_t cap) {
+    out[0] = '\0';
+    FILE *p = popen(cmd, "r");
+    if (!p) return;
+    if (fgets(out, (int)cap, p)) {
+        char *nl = strpbrk(out, "\r\n");
+        if (nl) *nl = '\0';
+    }
+    pclose(p);
+}
+
+/* ---------- Asynchronous Hardware Command Queue & Telemetry Workers ---------- */
+#define CMD_Q_CAP 16
+static pthread_mutex_t g_cmd_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_cmd_cond = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t  g_cmd_done_cond = PTHREAD_COND_INITIALIZER;
+static pthread_t       g_cmd_thread;
+static bool            g_cmd_started = false;
+static bool            g_bg_stop = false;
+static bool            g_cmd_busy = false;
+static bool            g_has_vol = false;
+static int             g_pending_vol = 70;
+static bool            g_has_ra = false;
+static AppSettings     g_pending_st;
+static ButtonRemap     g_pending_rm;
+static char            g_cmd_q[CMD_Q_CAP][384];
+static int             g_cmd_head = 0, g_cmd_tail = 0, g_cmd_cnt = 0;
+
+static void enqueue_shell_cmd(const char *cmd) {
+    if (!cmd || !cmd[0]) return;
+    if (!g_cmd_started) {
+        if (system(cmd) != 0) {}
+        return;
+    }
+    pthread_mutex_lock(&g_cmd_mtx);
+    if (g_cmd_cnt < CMD_Q_CAP) {
+        snprintf(g_cmd_q[g_cmd_tail], sizeof(g_cmd_q[0]), "%s", cmd);
+        g_cmd_tail = (g_cmd_tail + 1) % CMD_Q_CAP;
+        g_cmd_cnt++;
+        pthread_cond_signal(&g_cmd_cond);
+    }
+    pthread_mutex_unlock(&g_cmd_mtx);
+}
+
 static void update_kv_cfg_file(const char *path, const char *const keys[], const char *const vals[], int count) {
     FILE *in = fopen(path, "r");
     if (!in) return;
@@ -259,10 +332,8 @@ static void update_kv_cfg_file(const char *path, const char *const keys[], const
     fclose(out);
     rename(tmp_path, path);
 }
-#endif
 
-void sys_sync_retroarch(const AppSettings *st, const ButtonRemap *uni_rm) {
-#ifndef _WIN32
+static void write_retroarch_sync_now(const AppSettings *st, const ButtonRemap *uni_rm) {
     char dz_s[16], sn_s[16], rb_s[16], ff_s[16], asp_s[8], lat_s[8];
     snprintf(dz_s, sizeof(dz_s), "%.2f0000", st->deadzone_pct / 100.0);
     snprintf(sn_s, sizeof(sn_s), "%.2f0000", st->stick_sens_pct / 100.0);
@@ -299,13 +370,361 @@ void sys_sync_retroarch(const AppSettings *st, const ButtonRemap *uni_rm) {
     update_kv_cfg_file("/home/ark/.config/retroarch/retroarch.cfg", keys, vals, 26);
     update_kv_cfg_file("/home/ark/.config/retroarch32/retroarch.cfg", keys, vals, 26);
 
-    /* Sync PPSSPP ShowFPSCounter cleanly if ppsspp.ini exists */
     char psp_cmd[256];
     snprintf(psp_cmd, sizeof(psp_cmd),
              "[ -f /home/ark/.config/ppsspp/PSP/SYSTEM/ppsspp.ini ] && "
              "sed -i 's/^ShowFPSCounter = .*/ShowFPSCounter = %d/' /home/ark/.config/ppsspp/PSP/SYSTEM/ppsspp.ini 2>/dev/null || true",
              st->show_fps ? 1 : 0);
     if (system(psp_cmd) != 0) {}
+}
+
+static void *sys_cmd_thread_fn(void *arg) {
+    (void)arg;
+    for (;;) {
+        bool do_vol = false, do_ra = false, do_shell = false;
+        int vol = 70;
+        AppSettings ra_st;
+        ButtonRemap ra_rm;
+        char sh[384] = {0};
+
+        pthread_mutex_lock(&g_cmd_mtx);
+        while (!g_bg_stop && !g_has_vol && !g_has_ra && g_cmd_cnt == 0) {
+            g_cmd_busy = false;
+            pthread_cond_broadcast(&g_cmd_done_cond);
+            pthread_cond_wait(&g_cmd_cond, &g_cmd_mtx);
+        }
+        if (g_bg_stop && !g_has_vol && !g_has_ra && g_cmd_cnt == 0) {
+            g_cmd_busy = false;
+            pthread_cond_broadcast(&g_cmd_done_cond);
+            pthread_mutex_unlock(&g_cmd_mtx);
+            return NULL;
+        }
+        g_cmd_busy = true;
+        if (g_cmd_cnt > 0) {
+            snprintf(sh, sizeof(sh), "%s", g_cmd_q[g_cmd_head]);
+            g_cmd_head = (g_cmd_head + 1) % CMD_Q_CAP;
+            g_cmd_cnt--;
+            do_shell = true;
+        } else if (g_has_vol) {
+            vol = g_pending_vol;
+            g_has_vol = false;
+            do_vol = true;
+        } else if (g_has_ra) {
+            ra_st = g_pending_st;
+            ra_rm = g_pending_rm;
+            g_has_ra = false;
+            do_ra = true;
+        }
+        pthread_mutex_unlock(&g_cmd_mtx);
+
+        if (do_shell) {
+            if (system(sh) != 0) {}
+        } else if (do_vol) {
+            char vcmd[128];
+            snprintf(vcmd, sizeof(vcmd), "amixer -q set 'Playback' %d%% 2>/dev/null; sudo alsactl store >/dev/null 2>&1", vol);
+            if (system(vcmd) != 0) {}
+        } else if (do_ra) {
+            write_retroarch_sync_now(&ra_st, &ra_rm);
+        }
+    }
+}
+
+static pthread_mutex_t g_tel_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_tel_cond = PTHREAD_COND_INITIALIZER;
+static pthread_t       g_tel_thread;
+static bool            g_tel_started = false;
+static bool            g_tel_force_net = true;
+static SysStatus       g_tel_sys;
+static PerfTelemetry   g_tel_perf;
+static bool            g_tel_have_perf = false;
+static time_t          g_ovr_bright = 0, g_ovr_vol = 0, g_ovr_path = 0, g_ovr_gov = 0, g_ovr_ssh = 0;
+
+static void sample_fast_hw_now(SysStatus *st, PerfTelemetry *pt, double elapsed) {
+    int cap = read_int_file("/sys/class/power_supply/battery/capacity", -1);
+    if (cap < 0) cap = read_int_file("/sys/class/power_supply/rk817-battery/capacity", 85);
+    st->battery_pct = cap < 0 ? 0 : (cap > 100 ? 100 : cap);
+
+    char bstat[32];
+    read_str_file("/sys/class/power_supply/battery/status", bstat, sizeof(bstat), "");
+    if (!bstat[0]) read_str_file("/sys/class/power_supply/rk817-battery/status", bstat, sizeof(bstat), "Discharging");
+    st->battery_charging = (strstr(bstat, "Charging") != NULL || strcmp(bstat, "Full") == 0);
+
+    int mc = read_int_file("/sys/class/thermal/thermal_zone0/temp", 42000);
+    st->cpu_temp_c = mc > 1000 ? mc / 1000 : mc;
+
+    int maxb = read_int_file("/sys/class/backlight/backlight/max_brightness", 255);
+    int curb = read_int_file("/sys/class/backlight/backlight/brightness", maxb / 2);
+    if (maxb <= 0) maxb = 255;
+    st->brightness_pct = (curb * 100 + maxb / 2) / maxb;
+    if (st->brightness_pct < 5) st->brightness_pct = 5;
+    if (st->brightness_pct > 100) st->brightness_pct = 100;
+
+    read_str_file("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor",
+                  st->gov_mode, sizeof(st->gov_mode), "performance");
+    st->use_es = (access(DLIIIV_USE_ES_FLAG, F_OK) == 0);
+
+    /* CPU Load % (/proc/stat) & Clock MHz */
+    static uint64_t prev_tot = 0, prev_idle = 0;
+    FILE *fs = fopen("/proc/stat", "r");
+    if (fs) {
+        char tag[16];
+        unsigned long long u=0, n=0, s=0, id=0, io=0, iq=0, si=0, st_v=0;
+        if (fscanf(fs, "%15s %llu %llu %llu %llu %llu %llu %llu %llu", tag, &u, &n, &s, &id, &io, &iq, &si, &st_v) >= 5) {
+            uint64_t tot = (uint64_t)(u + n + s + id + io + iq + si + st_v);
+            uint64_t idle_all = (uint64_t)(id + io);
+            if (prev_tot > 0 && tot > prev_tot) {
+                uint64_t dt_tot = tot - prev_tot;
+                uint64_t dt_idl = idle_all - prev_idle;
+                int pct = (int)(((dt_tot - dt_idl) * 100) / dt_tot);
+                pt->cpu_pct = pct < 0 ? 0 : (pct > 100 ? 100 : pct);
+            }
+            prev_tot = tot;
+            prev_idle = idle_all;
+        }
+        fclose(fs);
+    }
+    int ckhz = read_int_file("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq", 1296000);
+    pt->cpu_mhz = ckhz / 1000;
+
+    pt->gpu_mhz = 520;
+    pt->gpu_load_pct = 0;
+    DIR *dd = opendir("/sys/class/devfreq");
+    if (dd) {
+        struct dirent *de;
+        while ((de = readdir(dd)) != NULL) {
+            if (strstr(de->d_name, "gpu") != NULL) {
+                char p[192];
+                snprintf(p, sizeof(p), "/sys/class/devfreq/%s/cur_freq", de->d_name);
+                long hz = (long)read_int_file(p, 520000000);
+                pt->gpu_mhz = (int)(hz / 1000000L);
+                snprintf(p, sizeof(p), "/sys/class/devfreq/%s/load", de->d_name);
+                char lbuf[64];
+                read_str_file(p, lbuf, sizeof(lbuf), "0@520000000");
+                pt->gpu_load_pct = atoi(lbuf);
+                break;
+            }
+        }
+        closedir(dd);
+    }
+
+    FILE *fm = fopen("/proc/meminfo", "r");
+    if (fm) {
+        unsigned long mem_tot = 0, mem_avail = 0, sw_tot = 0, sw_free = 0;
+        char line[128];
+        while (fgets(line, sizeof(line), fm)) {
+            if (strncmp(line, "MemTotal:", 9) == 0)      sscanf(line + 9, "%lu", &mem_tot);
+            if (strncmp(line, "MemAvailable:", 13) == 0) sscanf(line + 13, "%lu", &mem_avail);
+            if (strncmp(line, "SwapTotal:", 10) == 0)    sscanf(line + 10, "%lu", &sw_tot);
+            if (strncmp(line, "SwapFree:", 9) == 0)      sscanf(line + 9, "%lu", &sw_free);
+        }
+        fclose(fm);
+        if (mem_tot > 0) {
+            pt->ram_total_mb = (int)(mem_tot / 1024);
+            pt->ram_used_mb  = (int)((mem_tot > mem_avail ? mem_tot - mem_avail : 0) / 1024);
+            pt->ram_pct = (pt->ram_used_mb * 100) / pt->ram_total_mb;
+            pt->swap_used_mb = (int)((sw_tot > sw_free ? sw_tot - sw_free : 0) / 1024);
+        }
+    }
+
+    pt->wifi_sig_pct = 0;
+    pt->wifi_dbm = -95;
+    FILE *fw = fopen("/proc/net/wireless", "r");
+    if (fw) {
+        char line[256];
+        while (fgets(line, sizeof(line), fw)) {
+            char *wl = strstr(line, "wlan");
+            if (wl) {
+                char iface[32]; int fst = 0; float link = 0, level = -70, noise = -95;
+                if (sscanf(wl, "%31[^:]: %d %f %f %f", iface, &fst, &link, &level, &noise) >= 4) {
+                    int pct = (int)((link * 100.0f) / 70.0f);
+                    if (pct > 100) pct = 100;
+                    if (pct <= 0 && level < 0) {
+                        pct = (int)(2 * (level + 100));
+                        if (pct < 0) pct = 0;
+                        if (pct > 100) pct = 100;
+                    }
+                    pt->wifi_sig_pct = pct;
+                    pt->wifi_dbm = (int)level;
+                }
+            }
+        }
+        fclose(fw);
+    }
+
+    static uint64_t prev_rx = 0, prev_tx = 0;
+    FILE *fn = fopen("/proc/net/dev", "r");
+    if (fn) {
+        char line[256];
+        while (fgets(line, sizeof(line), fn)) {
+            char *wl = strstr(line, "wlan0:");
+            if (wl) {
+                unsigned long long rx_b=0, rx_p=0, d1=0, d2=0, d3=0, d4=0, d5=0, d6=0, tx_b=0;
+                if (sscanf(wl + 6, "%llu %llu %llu %llu %llu %llu %llu %llu %llu",
+                           &rx_b, &rx_p, &d1, &d2, &d3, &d4, &d5, &d6, &tx_b) >= 9) {
+                    if (prev_rx > 0 && elapsed > 0.1) {
+                        pt->net_rx_kbps = (float)((rx_b >= prev_rx ? rx_b - prev_rx : 0) / 1024.0 / elapsed);
+                        pt->net_tx_kbps = (float)((tx_b >= prev_tx ? tx_b - prev_tx : 0) / 1024.0 / elapsed);
+                    }
+                    prev_rx = rx_b; prev_tx = tx_b;
+                }
+                break;
+            }
+        }
+        fclose(fn);
+    }
+}
+
+static void *sys_tel_thread_fn(void *arg) {
+    (void)arg;
+    int slow_tick = 0;
+    for (;;) {
+        bool do_slow = false;
+        pthread_mutex_lock(&g_tel_mtx);
+        if (g_bg_stop) {
+            pthread_mutex_unlock(&g_tel_mtx);
+            return NULL;
+        }
+        if (g_tel_force_net) {
+            do_slow = true;
+            g_tel_force_net = false;
+            slow_tick = 0;
+        } else if (slow_tick <= 0) {
+            do_slow = true;
+            slow_tick = 6;
+        } else {
+            slow_tick--;
+        }
+        pthread_mutex_unlock(&g_tel_mtx);
+
+        SysStatus loc_s;
+        PerfTelemetry loc_p;
+        pthread_mutex_lock(&g_tel_mtx);
+        loc_s = g_tel_sys;
+        loc_p = g_tel_perf;
+        pthread_mutex_unlock(&g_tel_mtx);
+
+        sample_fast_hw_now(&loc_s, &loc_p, 1.0);
+
+        if (do_slow) {
+            char buf[128];
+            run_cmd_capture("amixer get 'Playback' 2>/dev/null | grep -oE '\\[[0-9]+%\\]' | head -n1 | tr -dc '0-9'", buf, sizeof(buf));
+            if (buf[0]) loc_s.volume_pct = atoi(buf);
+
+            run_cmd_capture("amixer get 'Playback Path' 2>/dev/null | grep -oE \"Item0: '[A-Z_]+'\" | head -n1 | cut -d\"'\" -f2", buf, sizeof(buf));
+            if (buf[0]) snprintf(loc_s.audio_path, sizeof(loc_s.audio_path), "%s", buf);
+            loc_s.hp_connected = (strcmp(loc_s.audio_path, "HP") == 0);
+
+            run_cmd_capture("nmcli -t -f active,ssid dev wifi 2>/dev/null | grep '^yes:' | head -n1 | cut -d: -f2-", buf, sizeof(buf));
+            if (buf[0]) {
+                loc_s.wifi_up = true;
+                snprintf(loc_s.wifi_ssid, sizeof(loc_s.wifi_ssid), "%s", buf);
+                run_cmd_capture("ip -4 -o addr show wlan0 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n1", loc_s.wifi_ip, sizeof(loc_s.wifi_ip));
+            } else {
+                loc_s.wifi_up = false;
+                snprintf(loc_s.wifi_ssid, sizeof(loc_s.wifi_ssid), "Offline");
+                loc_s.wifi_ip[0] = '\0';
+            }
+
+            run_cmd_capture("systemctl is-active ssh 2>/dev/null || systemctl is-active sshd 2>/dev/null", buf, sizeof(buf));
+            loc_s.ssh_active = (strcmp(buf, "active") == 0);
+        }
+
+        if (loc_s.wifi_up && loc_p.wifi_sig_pct == 0) loc_p.wifi_sig_pct = 75;
+
+        pthread_mutex_lock(&g_tel_mtx);
+        g_tel_sys = loc_s;
+        g_tel_perf = loc_p;
+        g_tel_have_perf = true;
+        if (g_bg_stop) {
+            pthread_mutex_unlock(&g_tel_mtx);
+            return NULL;
+        }
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        ts.tv_sec += 1;
+        pthread_cond_timedwait(&g_tel_cond, &g_tel_mtx, &ts);
+        pthread_mutex_unlock(&g_tel_mtx);
+    }
+}
+#endif
+
+void sys_bg_start(void) {
+#ifndef _WIN32
+    pthread_mutex_lock(&g_tel_mtx);
+    if (!g_tel_started) {
+        memset(&g_tel_sys, 0, sizeof(g_tel_sys));
+        g_tel_sys.battery_pct = 85;
+        g_tel_sys.brightness_pct = 80;
+        g_tel_sys.volume_pct = 70;
+        snprintf(g_tel_sys.audio_path, sizeof(g_tel_sys.audio_path), "SPK");
+        snprintf(g_tel_sys.wifi_ssid, sizeof(g_tel_sys.wifi_ssid), "Offline");
+        snprintf(g_tel_sys.gov_mode, sizeof(g_tel_sys.gov_mode), "performance");
+        g_tel_force_net = true;
+        g_bg_stop = false;
+        if (pthread_create(&g_tel_thread, NULL, sys_tel_thread_fn, NULL) == 0) {
+            g_tel_started = true;
+        }
+    }
+    pthread_mutex_unlock(&g_tel_mtx);
+
+    pthread_mutex_lock(&g_cmd_mtx);
+    if (!g_cmd_started) {
+        g_bg_stop = false;
+        if (pthread_create(&g_cmd_thread, NULL, sys_cmd_thread_fn, NULL) == 0) {
+            g_cmd_started = true;
+        }
+    }
+    pthread_mutex_unlock(&g_cmd_mtx);
+#endif
+}
+
+void sys_bg_flush(void) {
+#ifndef _WIN32
+    if (!g_cmd_started) return;
+    pthread_mutex_lock(&g_cmd_mtx);
+    while (g_has_vol || g_has_ra || g_cmd_cnt > 0 || g_cmd_busy) {
+        pthread_cond_wait(&g_cmd_done_cond, &g_cmd_mtx);
+    }
+    pthread_mutex_unlock(&g_cmd_mtx);
+#endif
+}
+
+void sys_bg_stop(void) {
+#ifndef _WIN32
+    sys_bg_flush();
+    pthread_mutex_lock(&g_tel_mtx);
+    g_bg_stop = true;
+    pthread_cond_broadcast(&g_tel_cond);
+    pthread_mutex_unlock(&g_tel_mtx);
+
+    pthread_mutex_lock(&g_cmd_mtx);
+    g_bg_stop = true;
+    pthread_cond_broadcast(&g_cmd_cond);
+    pthread_mutex_unlock(&g_cmd_mtx);
+
+    if (g_tel_started) {
+        pthread_join(g_tel_thread, NULL);
+        g_tel_started = false;
+    }
+    if (g_cmd_started) {
+        pthread_join(g_cmd_thread, NULL);
+        g_cmd_started = false;
+    }
+#endif
+}
+
+void sys_sync_retroarch(const AppSettings *st, const ButtonRemap *uni_rm) {
+#ifndef _WIN32
+    if (g_cmd_started) {
+        pthread_mutex_lock(&g_cmd_mtx);
+        g_pending_st = *st;
+        g_pending_rm = *uni_rm;
+        g_has_ra = true;
+        pthread_cond_signal(&g_cmd_cond);
+        pthread_mutex_unlock(&g_cmd_mtx);
+    } else {
+        write_retroarch_sync_now(st, uni_rm);
+    }
 #else
     (void)st; (void)uni_rm;
 #endif
@@ -344,44 +763,7 @@ void sys_clear_system_remap(const char *sys_id) {
 #endif
 }
 
-static int read_int_file(const char *path, int fallback) {
-    FILE *f = fopen(path, "r");
-    if (!f) return fallback;
-    int v = fallback;
-    if (fscanf(f, "%d", &v) != 1) v = fallback;
-    fclose(f);
-    return v;
-}
-
-static void read_str_file(const char *path, char *out, size_t cap, const char *fallback) {
-    snprintf(out, cap, "%s", fallback);
-    FILE *f = fopen(path, "r");
-    if (!f) return;
-    if (fgets(out, (int)cap, f)) {
-        char *nl = strpbrk(out, "\r\n");
-        if (nl) *nl = '\0';
-    }
-    fclose(f);
-}
-
-static void run_cmd_capture(const char *cmd, char *out, size_t cap) {
-    out[0] = '\0';
-#ifndef _WIN32
-    FILE *p = popen(cmd, "r");
-    if (!p) return;
-    if (fgets(out, (int)cap, p)) {
-        char *nl = strpbrk(out, "\r\n");
-        if (nl) *nl = '\0';
-    }
-    pclose(p);
-#else
-    (void)cmd; (void)cap;
-#endif
-}
-
 void sys_refresh_status(SysStatus *st, bool force_net) {
-    static time_t s_last_fast = 0;
-    static time_t s_last_slow = 0;
     time_t now = time(NULL);
 
     /* Clock always updates fast */
@@ -399,66 +781,33 @@ void sys_refresh_status(SysStatus *st, bool force_net) {
         snprintf(st->clock_str, sizeof(st->clock_str), "%d:%02d%s", h12, tmv.tm_min, tmv.tm_hour >= 12 ? "P" : "A");
     }
 
-    if (now - s_last_fast >= 1 || force_net) {
-        s_last_fast = now;
-        /* Battery capacity & status */
-        int cap = read_int_file("/sys/class/power_supply/battery/capacity", -1);
-        if (cap < 0) cap = read_int_file("/sys/class/power_supply/rk817-battery/capacity", 85);
-        st->battery_pct = cap < 0 ? 0 : (cap > 100 ? 100 : cap);
-
-        char bstat[32];
-        read_str_file("/sys/class/power_supply/battery/status", bstat, sizeof(bstat), "");
-        if (!bstat[0]) read_str_file("/sys/class/power_supply/rk817-battery/status", bstat, sizeof(bstat), "Discharging");
-        st->battery_charging = (strstr(bstat, "Charging") != NULL || strcmp(bstat, "Full") == 0);
-
-        /* Thermal zone0 (millidegrees C) */
-        int mc = read_int_file("/sys/class/thermal/thermal_zone0/temp", 42000);
-        st->cpu_temp_c = mc > 1000 ? mc / 1000 : mc;
-
-        /* Backlight brightness */
-        int maxb = read_int_file("/sys/class/backlight/backlight/max_brightness", 255);
-        int curb = read_int_file("/sys/class/backlight/backlight/brightness", maxb / 2);
-        if (maxb <= 0) maxb = 255;
-        st->brightness_pct = (curb * 100 + maxb / 2) / maxb;
-        if (st->brightness_pct < 5) st->brightness_pct = 5;
-        if (st->brightness_pct > 100) st->brightness_pct = 100;
-
-        read_str_file("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor",
-                      st->gov_mode, sizeof(st->gov_mode), "performance");
-
 #ifndef _WIN32
-        st->use_es = (access(DLIIIV_USE_ES_FLAG, F_OK) == 0);
-#endif
-    }
-
-    if (now - s_last_slow >= 5 || force_net) {
-        s_last_slow = now;
-        char buf[128];
-        /* Volume percentage via RK817 amixer */
-        run_cmd_capture("amixer get 'Playback' 2>/dev/null | grep -oE '\\[[0-9]+%\\]' | head -n1 | tr -dc '0-9'", buf, sizeof(buf));
-        st->volume_pct = buf[0] ? atoi(buf) : 70;
-
-        /* Playback Path (SPK / HP) */
-        run_cmd_capture("amixer get 'Playback Path' 2>/dev/null | grep -oE \"Item0: '[A-Z_]+'\" | head -n1 | cut -d\"'\" -f2", buf, sizeof(buf));
-        snprintf(st->audio_path, sizeof(st->audio_path), "%s", buf[0] ? buf : "SPK");
-        st->hp_connected = (strcmp(st->audio_path, "HP") == 0);
-
-        /* Wi-Fi status */
-        run_cmd_capture("nmcli -t -f active,ssid dev wifi 2>/dev/null | grep '^yes:' | head -n1 | cut -d: -f2-", buf, sizeof(buf));
-        if (buf[0]) {
-            st->wifi_up = true;
-            snprintf(st->wifi_ssid, sizeof(st->wifi_ssid), "%s", buf);
-            run_cmd_capture("ip -4 -o addr show wlan0 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n1", st->wifi_ip, sizeof(st->wifi_ip));
-        } else {
-            st->wifi_up = false;
-            snprintf(st->wifi_ssid, sizeof(st->wifi_ssid), "Offline");
-            st->wifi_ip[0] = '\0';
+    if (g_tel_started) {
+        pthread_mutex_lock(&g_tel_mtx);
+        st->battery_pct = g_tel_sys.battery_pct;
+        st->battery_charging = g_tel_sys.battery_charging;
+        st->cpu_temp_c = g_tel_sys.cpu_temp_c;
+        st->use_es = g_tel_sys.use_es;
+        if (now >= g_ovr_bright) st->brightness_pct = g_tel_sys.brightness_pct;
+        if (now >= g_ovr_vol)    st->volume_pct = g_tel_sys.volume_pct;
+        if (now >= g_ovr_path) {
+            snprintf(st->audio_path, sizeof(st->audio_path), "%s", g_tel_sys.audio_path);
+            st->hp_connected = g_tel_sys.hp_connected;
         }
-
-        /* SSH daemon status */
-        run_cmd_capture("systemctl is-active ssh 2>/dev/null || systemctl is-active sshd 2>/dev/null", buf, sizeof(buf));
-        st->ssh_active = (strcmp(buf, "active") == 0);
+        if (now >= g_ovr_gov) snprintf(st->gov_mode, sizeof(st->gov_mode), "%s", g_tel_sys.gov_mode);
+        if (now >= g_ovr_ssh) st->ssh_active = g_tel_sys.ssh_active;
+        st->wifi_up = g_tel_sys.wifi_up;
+        snprintf(st->wifi_ssid, sizeof(st->wifi_ssid), "%s", g_tel_sys.wifi_ssid);
+        snprintf(st->wifi_ip, sizeof(st->wifi_ip), "%s", g_tel_sys.wifi_ip);
+        if (force_net) {
+            g_tel_force_net = true;
+            pthread_cond_signal(&g_tel_cond);
+        }
+        pthread_mutex_unlock(&g_tel_mtx);
     }
+#else
+    (void)force_net;
+#endif
 }
 
 void sys_set_brightness_raw_temp(int pct) {
@@ -469,9 +818,13 @@ void sys_set_brightness_raw_temp(int pct) {
     if (maxb <= 0) maxb = 255;
     int raw = (pct * maxb) / 100;
     if (raw < 8) raw = 8;
-    char cmd[128];
-    snprintf(cmd, sizeof(cmd), "echo %d | sudo tee /sys/class/backlight/backlight/brightness >/dev/null 2>&1", raw);
-    if (system(cmd) != 0) {}
+    char vbuf[16];
+    snprintf(vbuf, sizeof(vbuf), "%d\n", raw);
+    if (!write_str_file_direct("/sys/class/backlight/backlight/brightness", vbuf)) {
+        char cmd[128];
+        snprintf(cmd, sizeof(cmd), "echo %d | sudo tee /sys/class/backlight/backlight/brightness >/dev/null 2>&1", raw);
+        enqueue_shell_cmd(cmd);
+    }
 #else
     (void)pct;
 #endif
@@ -488,125 +841,30 @@ void sys_perf_sample(PerfTelemetry *pt, const SysStatus *sys, double dt_sec) {
     static double s_accum = 0.5;
     s_accum += dt_sec;
     if (s_accum < 0.5) return;
-    double elapsed = s_accum;
     s_accum = 0.0;
 
 #ifndef _WIN32
-    /* 1. CPU Load % (/proc/stat) & Clock MHz */
-    static uint64_t prev_tot = 0, prev_idle = 0;
-    FILE *fs = fopen("/proc/stat", "r");
-    if (fs) {
-        char tag[16];
-        unsigned long long u=0, n=0, s=0, id=0, io=0, iq=0, si=0, st=0;
-        if (fscanf(fs, "%15s %llu %llu %llu %llu %llu %llu %llu %llu", tag, &u, &n, &s, &id, &io, &iq, &si, &st) >= 5) {
-            uint64_t tot = (uint64_t)(u + n + s + id + io + iq + si + st);
-            uint64_t idle_all = (uint64_t)(id + io);
-            if (prev_tot > 0 && tot > prev_tot) {
-                uint64_t dt_tot = tot - prev_tot;
-                uint64_t dt_idl = idle_all - prev_idle;
-                int pct = (int)(((dt_tot - dt_idl) * 100) / dt_tot);
-                pt->cpu_pct = pct < 0 ? 0 : (pct > 100 ? 100 : pct);
-            }
-            prev_tot = tot;
-            prev_idle = idle_all;
+    if (g_tel_started) {
+        pthread_mutex_lock(&g_tel_mtx);
+        if (g_tel_have_perf) {
+            pt->cpu_pct      = g_tel_perf.cpu_pct;
+            pt->cpu_mhz      = g_tel_perf.cpu_mhz;
+            pt->gpu_mhz      = g_tel_perf.gpu_mhz;
+            pt->gpu_load_pct = g_tel_perf.gpu_load_pct;
+            pt->ram_total_mb = g_tel_perf.ram_total_mb;
+            pt->ram_used_mb  = g_tel_perf.ram_used_mb;
+            pt->ram_pct      = g_tel_perf.ram_pct;
+            pt->swap_used_mb = g_tel_perf.swap_used_mb;
+            pt->wifi_sig_pct = g_tel_perf.wifi_sig_pct;
+            pt->wifi_dbm     = g_tel_perf.wifi_dbm;
+            pt->net_rx_kbps  = g_tel_perf.net_rx_kbps;
+            pt->net_tx_kbps  = g_tel_perf.net_tx_kbps;
         }
-        fclose(fs);
-    }
-    int ckhz = read_int_file("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq", 1296000);
-    pt->cpu_mhz = ckhz / 1000;
-
-    /* 2. GPU Clock MHz & Utilization */
-    pt->gpu_mhz = 520;
-    pt->gpu_load_pct = 0;
-    DIR *dd = opendir("/sys/class/devfreq");
-    if (dd) {
-        struct dirent *de;
-        while ((de = readdir(dd)) != NULL) {
-            if (strstr(de->d_name, "gpu") != NULL) {
-                char p[192];
-                snprintf(p, sizeof(p), "/sys/class/devfreq/%s/cur_freq", de->d_name);
-                long hz = (long)read_int_file(p, 520000000);
-                pt->gpu_mhz = (int)(hz / 1000000L);
-                snprintf(p, sizeof(p), "/sys/class/devfreq/%s/load", de->d_name);
-                char lbuf[64];
-                read_str_file(p, lbuf, sizeof(lbuf), "0@520000000");
-                pt->gpu_load_pct = atoi(lbuf);
-                break;
-            }
-        }
-        closedir(dd);
-    }
-
-    /* 3. RAM & Swap (/proc/meminfo) */
-    FILE *fm = fopen("/proc/meminfo", "r");
-    if (fm) {
-        unsigned long mem_tot = 0, mem_avail = 0, sw_tot = 0, sw_free = 0;
-        char line[128];
-        while (fgets(line, sizeof(line), fm)) {
-            if (strncmp(line, "MemTotal:", 9) == 0)     sscanf(line + 9, "%lu", &mem_tot);
-            if (strncmp(line, "MemAvailable:", 13) == 0) sscanf(line + 13, "%lu", &mem_avail);
-            if (strncmp(line, "SwapTotal:", 10) == 0)    sscanf(line + 10, "%lu", &sw_tot);
-            if (strncmp(line, "SwapFree:", 9) == 0)      sscanf(line + 9, "%lu", &sw_free);
-        }
-        fclose(fm);
-        if (mem_tot > 0) {
-            pt->ram_total_mb = (int)(mem_tot / 1024);
-            pt->ram_used_mb  = (int)((mem_tot > mem_avail ? mem_tot - mem_avail : 0) / 1024);
-            pt->ram_pct = (pt->ram_used_mb * 100) / pt->ram_total_mb;
-            pt->swap_used_mb = (int)((sw_tot > sw_free ? sw_tot - sw_free : 0) / 1024);
-        }
-    }
-
-    /* 4. Wi-Fi Signal Strength (/proc/net/wireless) & Live RX/TX KB/s (/proc/net/dev) */
-    pt->wifi_sig_pct = 0;
-    pt->wifi_dbm = -95;
-    FILE *fw = fopen("/proc/net/wireless", "r");
-    if (fw) {
-        char line[256];
-        while (fgets(line, sizeof(line), fw)) {
-            char *wl = strstr(line, "wlan");
-            if (wl) {
-                char iface[32]; int st = 0; float link = 0, level = -70, noise = -95;
-                if (sscanf(wl, "%31[^:]: %d %f %f %f", iface, &st, &link, &level, &noise) >= 4) {
-                    int pct = (int)((link * 100.0f) / 70.0f);
-                    if (pct > 100) pct = 100;
-                    if (pct <= 0 && level < 0) {
-                        pct = (int)(2 * (level + 100));
-                        if (pct < 0) pct = 0; if (pct > 100) pct = 100;
-                    }
-                    pt->wifi_sig_pct = pct;
-                    pt->wifi_dbm = (int)level;
-                }
-            }
-        }
-        fclose(fw);
+        pthread_mutex_unlock(&g_tel_mtx);
     }
     if (sys && sys->wifi_up && pt->wifi_sig_pct == 0) pt->wifi_sig_pct = 75;
-
-    static uint64_t prev_rx = 0, prev_tx = 0;
-    FILE *fn = fopen("/proc/net/dev", "r");
-    if (fn) {
-        char line[256];
-        while (fgets(line, sizeof(line), fn)) {
-            char *wl = strstr(line, "wlan0:");
-            if (wl) {
-                unsigned long long rx_b=0, rx_p=0, d1=0, d2=0, d3=0, d4=0, d5=0, d6=0, tx_b=0;
-                if (sscanf(wl + 6, "%llu %llu %llu %llu %llu %llu %llu %llu %llu",
-                           &rx_b, &rx_p, &d1, &d2, &d3, &d4, &d5, &d6, &tx_b) >= 9) {
-                    if (prev_rx > 0 && elapsed > 0.05) {
-                        pt->net_rx_kbps = (float)((rx_b >= prev_rx ? rx_b - prev_rx : 0) / 1024.0 / elapsed);
-                        pt->net_tx_kbps = (float)((tx_b >= prev_tx ? tx_b - prev_tx : 0) / 1024.0 / elapsed);
-                    }
-                    prev_rx = rx_b; prev_tx = tx_b;
-                }
-                break;
-            }
-        }
-        fclose(fn);
-    }
 #else
     (void)sys;
-    (void)elapsed;
     pt->cpu_pct = 18;
     pt->cpu_mhz = 1296;
     pt->gpu_mhz = 520;
@@ -639,13 +897,8 @@ void sys_set_brightness(int pct, SysStatus *st) {
     if (pct < 8) pct = 8;
     if (pct > 100) pct = 100;
 #ifndef _WIN32
-    int maxb = read_int_file("/sys/class/backlight/backlight/max_brightness", 255);
-    if (maxb <= 0) maxb = 255;
-    int raw = (pct * maxb) / 100;
-    if (raw < 8) raw = 8;
-    char cmd[128];
-    snprintf(cmd, sizeof(cmd), "echo %d | sudo tee /sys/class/backlight/backlight/brightness >/dev/null 2>&1", raw);
-    if (system(cmd) != 0) {}
+    g_ovr_bright = time(NULL) + 3;
+    sys_set_brightness_raw_temp(pct);
 #endif
     st->brightness_pct = pct;
 }
@@ -654,12 +907,20 @@ void sys_set_volume(int pct, SysStatus *st) {
     if (pct < 0) pct = 0;
     if (pct > 100) pct = 100;
 #ifndef _WIN32
-    /* Safe speaker cap when on SPK to prevent RK817 distortion */
     int safe = (strcmp(st->audio_path, "SPK") == 0 && pct > 88) ? 88 : pct;
-    char cmd[128];
-    snprintf(cmd, sizeof(cmd), "amixer -q set 'Playback' %d%% 2>/dev/null; sudo alsactl store >/dev/null 2>&1", safe);
-    if (system(cmd) != 0) {}
+    g_ovr_vol = time(NULL) + 3;
     st->volume_pct = safe;
+    if (g_cmd_started) {
+        pthread_mutex_lock(&g_cmd_mtx);
+        g_pending_vol = safe;
+        g_has_vol = true;
+        pthread_cond_signal(&g_cmd_cond);
+        pthread_mutex_unlock(&g_cmd_mtx);
+    } else {
+        char cmd[128];
+        snprintf(cmd, sizeof(cmd), "amixer -q set 'Playback' %d%% 2>/dev/null; sudo alsactl store >/dev/null 2>&1", safe);
+        if (system(cmd) != 0) {}
+    }
 #else
     st->volume_pct = pct;
 #endif
@@ -667,10 +928,11 @@ void sys_set_volume(int pct, SysStatus *st) {
 
 void sys_toggle_audio_path(SysStatus *st) {
 #ifndef _WIN32
-    /* Mute before switching to prevent RK817 amp pop! */
     const char *next = (strcmp(st->audio_path, "HP") == 0) ? "SPK" : "HP";
     int restore = st->volume_pct;
     if (strcmp(next, "SPK") == 0 && restore > 78) restore = 78;
+    g_ovr_path = time(NULL) + 3;
+    g_ovr_vol = time(NULL) + 3;
     char cmd[256];
     snprintf(cmd, sizeof(cmd),
              "amixer -q set 'Playback' 0 2>/dev/null; "
@@ -679,7 +941,7 @@ void sys_toggle_audio_path(SysStatus *st) {
              "amixer -q set 'Playback' %d%% 2>/dev/null; "
              "sudo alsactl store >/dev/null 2>&1",
              next, restore);
-    if (system(cmd) != 0) {}
+    enqueue_shell_cmd(cmd);
     snprintf(st->audio_path, sizeof(st->audio_path), "%s", next);
     st->hp_connected = (strcmp(next, "HP") == 0);
     st->volume_pct = restore;
@@ -690,14 +952,26 @@ void sys_toggle_audio_path(SysStatus *st) {
 
 void sys_set_governor(const char *gov, SysStatus *st) {
 #ifndef _WIN32
-    char cmd[256];
+    g_ovr_gov = time(NULL) + 3;
     const char *fmin = (strcmp(gov, "powersave") == 0) ? "408000" : "1296000";
-    snprintf(cmd, sizeof(cmd),
-             "for c in /sys/devices/system/cpu/cpu*/cpufreq; do "
-             "echo '%s' | sudo tee \"$c/scaling_governor\" >/dev/null 2>&1; "
-             "echo '%s' | sudo tee \"$c/scaling_min_freq\" >/dev/null 2>&1; done",
-             gov, fmin);
-    if (system(cmd) != 0) {}
+    bool direct_ok = true;
+    for (int cpu = 0; cpu < 4; cpu++) {
+        char p1[96], p2[96];
+        snprintf(p1, sizeof(p1), "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_governor", cpu);
+        snprintf(p2, sizeof(p2), "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_min_freq", cpu);
+        if (!write_str_file_direct(p1, gov) || !write_str_file_direct(p2, fmin)) {
+            direct_ok = false;
+        }
+    }
+    if (!direct_ok) {
+        char cmd[256];
+        snprintf(cmd, sizeof(cmd),
+                 "for c in /sys/devices/system/cpu/cpu*/cpufreq; do "
+                 "echo '%s' | sudo tee \"$c/scaling_governor\" >/dev/null 2>&1; "
+                 "echo '%s' | sudo tee \"$c/scaling_min_freq\" >/dev/null 2>&1; done",
+                 gov, fmin);
+        enqueue_shell_cmd(cmd);
+    }
 #endif
     snprintf(st->gov_mode, sizeof(st->gov_mode), "%s", gov);
 }
@@ -706,13 +980,31 @@ void sys_set_gpu_perf(bool locked, SysStatus *st) {
 #ifndef _WIN32
     const char *gov = locked ? "performance" : "simple_ondemand";
     const char *minf = locked ? "520000000" : "200000000";
-    char cmd[256];
-    snprintf(cmd, sizeof(cmd),
-             "for g in /sys/class/devfreq/*gpu*; do "
-             "echo '%s' | sudo tee \"$g/governor\" >/dev/null 2>&1 || true; "
-             "echo '%s' | sudo tee \"$g/min_freq\" >/dev/null 2>&1 || true; done",
-             gov, minf);
-    if (system(cmd) != 0) {}
+    bool direct_ok = false;
+    DIR *dd = opendir("/sys/class/devfreq");
+    if (dd) {
+        struct dirent *de;
+        while ((de = readdir(dd)) != NULL) {
+            if (strstr(de->d_name, "gpu") != NULL) {
+                char p1[192], p2[192];
+                snprintf(p1, sizeof(p1), "/sys/class/devfreq/%s/governor", de->d_name);
+                snprintf(p2, sizeof(p2), "/sys/class/devfreq/%s/min_freq", de->d_name);
+                if (write_str_file_direct(p1, gov) && write_str_file_direct(p2, minf)) {
+                    direct_ok = true;
+                }
+            }
+        }
+        closedir(dd);
+    }
+    if (!direct_ok) {
+        char cmd[256];
+        snprintf(cmd, sizeof(cmd),
+                 "for g in /sys/class/devfreq/*gpu*; do "
+                 "echo '%s' | sudo tee \"$g/governor\" >/dev/null 2>&1 || true; "
+                 "echo '%s' | sudo tee \"$g/min_freq\" >/dev/null 2>&1 || true; done",
+                 gov, minf);
+        enqueue_shell_cmd(cmd);
+    }
 #else
     (void)locked;
 #endif
@@ -721,10 +1013,11 @@ void sys_set_gpu_perf(bool locked, SysStatus *st) {
 
 void sys_set_ssh(bool enable, SysStatus *st) {
 #ifndef _WIN32
+    g_ovr_ssh = time(NULL) + 4;
     const char *cmd = enable
         ? "sudo systemctl unmask ssh sshd >/dev/null 2>&1; sudo systemctl enable --now ssh >/dev/null 2>&1 || sudo systemctl enable --now sshd >/dev/null 2>&1"
         : "sudo systemctl stop ssh sshd >/dev/null 2>&1; sudo systemctl disable ssh sshd >/dev/null 2>&1";
-    if (system(cmd) != 0) {}
+    enqueue_shell_cmd(cmd);
 #endif
     if (st) st->ssh_active = enable;
 }
@@ -737,7 +1030,7 @@ void sys_set_ra_shader(bool enable) {
              "for f in /home/ark/.config/retroarch/retroarch.cfg /home/ark/.config/retroarch32/retroarch.cfg; do "
              "[ -f \"$f\" ] && sed -i 's/^video_shader_enable.*/video_shader_enable = \"%s\"/' \"$f\" 2>/dev/null || true; done",
              val);
-    if (system(cmd) != 0) {}
+    enqueue_shell_cmd(cmd);
 #else
     (void)enable;
 #endif
@@ -757,8 +1050,9 @@ void sys_sync_time_ntp(SysStatus *st, char *out_msg, size_t cap) {
 
 void sys_clear_thumb_cache(void) {
 #ifndef _WIN32
-    if (system("rm -f /home/ark/.config/dliiiv/thumbs/*.png /home/ark/.config/dliiiv/thumbs/*.jpg 2>/dev/null") != 0) {}
+    enqueue_shell_cmd("rm -rf /home/ark/.config/dliiiv/thumbs/* /roms/movies/.thumbs /roms2/movies/.thumbs /roms/videos/.thumbs /roms/mplayer/.thumbs 2>/dev/null");
 #endif
+    ui_clear_image_cache();
 }
 
 int sys_wifi_scan(WifiNet out[MAX_WIFI_NETS]) {
@@ -878,6 +1172,11 @@ bool sys_wifi_disconnect(SysStatus *st) {
 #ifndef _WIN32
     int rc = system("sudo nmcli dev disconnect wlan0 >/dev/null 2>&1");
     (void)rc;
+    if (st) {
+        st->wifi_up = false;
+        snprintf(st->wifi_ssid, sizeof(st->wifi_ssid), "Offline");
+        st->wifi_ip[0] = '\0';
+    }
     sys_refresh_status(st, true);
     return true;
 #else

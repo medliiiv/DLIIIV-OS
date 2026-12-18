@@ -33,6 +33,42 @@ void ui_set_toast(AppState *app, const char *msg, uint32_t ms) {
     app->toast_until = ui_ticks() + ms;
 }
 
+static void step_toggle_anim(float *val, bool on, bool snap) {
+    float tgt = on ? 1.0f : 0.0f;
+    if (snap) {
+        *val = tgt;
+    } else {
+        *val += (tgt - *val) * 0.28f;
+        if (fabsf(tgt - *val) < 0.01f) *val = tgt;
+    }
+}
+
+static void draw_ios_toggle(int x, int y, int w, int h, float t, bool focused) {
+    if (t < 0.0f) t = 0.0f;
+    if (t > 1.0f) t = 1.0f;
+    Color track = {
+        (uint8_t)(46 + (int)lroundf(2.0f * t)),
+        (uint8_t)(54 + (int)lroundf(155.0f * t)),
+        (uint8_t)(74 + (int)lroundf(14.0f * t)),
+        245
+    };
+    if (t > 0.35f) {
+        ui_draw_glow(x + w / 2, y + h / 2, w / 2 + 6, (Color){48, 209, 88, (uint8_t)(38.0f * t)});
+    }
+    ui_fill_rrect(x, y, w, h, h / 2, track);
+    Color rim = focused ? C_TEXT_PRI
+              : (t > 0.5f ? (Color){125, 245, 155, 130} : (Color){255, 255, 255, 52});
+    ui_draw_rrect_border(x, y, w, h, h / 2, rim);
+
+    int rad = (h - 6) / 2;
+    if (rad < 4) rad = 4;
+    int travel = w - h;
+    int cx = x + h / 2 + (int)lroundf((float)travel * t);
+    int cy = y + h / 2;
+    ui_draw_circle(cx, cy + 1, rad, (Color){0, 0, 0, 75});
+    ui_draw_circle(cx, cy, rad, (Color){250, 252, 255, 255});
+}
+
 static int draw_key_pill(int x, int y, const char *key, const char *label, Color acc) {
     int kw = ui_text_width(FONT_MONO, key) + 10;
     int lw = ui_text_width(FONT_SMALL, label);
@@ -386,24 +422,22 @@ static void render_library(AppState *app, Color ac1) {
     const SystemEntry *cs = &app->lib.systems[app->lib_sys_sel];
     ui_fill_glass(290, 78, 710, 632, 16, C_GLASS_BG, !focus_sys ? ac1 : C_GLASS_RIM);
 
-    char filter_s[64];
-    snprintf(filter_s, sizeof(filter_s), "%s • %d/%d",
-             app->lib_fav_only ? "★ Favs" : "All",
-             cs->game_count > 0 ? app->lib_game_sel + 1 : 0, cs->game_count);
-    int fw = ui_text_width(FONT_MONO, filter_s);
-    ui_draw_text(FONT_MONO, 982 - fw, 100, C_TEXT_SEC, filter_s);
-    ui_draw_text_clip(FONT_TITLE, 312, 94, 982 - fw - 328, C_TEXT_PRI, cs->fullname);
-
-    /* Build temporary filtered index slice on heap */
+    int vn = lib_get_visible(&app->lib, app->lib_sys_sel, app->lib_fav_only);
     int *vis_idx = app->lib.vis_idx;
-    if (!vis_idx) return;
-    int vn = 0;
-    for (int i = 0; i < cs->game_count && vn < MAX_GAMES; i++) {
-        int gi = cs->first_game + i;
-        if (app->lib_fav_only && !app->lib.games[gi].favorite) continue;
-        vis_idx[vn++] = gi;
-    }
-    if (vn == 0) {
+
+    char cnt_hdr[32];
+    snprintf(cnt_hdr, sizeof(cnt_hdr), "%d/%d", vn > 0 ? app->lib_game_sel + 1 : 0, vn);
+    int chw = ui_text_width(FONT_MONO, cnt_hdr);
+    ui_draw_text(FONT_MONO, 982 - chw, 100, C_TEXT_SEC, cnt_hdr);
+
+    int tog_x = 982 - chw - 50;
+    draw_ios_toggle(tog_x, 96, 38, 20, app->lib_fav_anim, false);
+    const char *fav_lbl = "FAVS [Y]";
+    int flw = ui_text_width(FONT_SMALL, fav_lbl);
+    ui_draw_text(FONT_SMALL, tog_x - flw - 8, 100, app->lib_fav_only ? C_GREEN : C_TEXT_SEC, fav_lbl);
+    ui_draw_text_clip(FONT_TITLE, 312, 94, (tog_x - flw - 22) - 312, C_TEXT_PRI, cs->fullname);
+
+    if (!vis_idx || vn == 0) {
         ui_draw_text(FONT_BODY, 316, 160, C_TEXT_DIM, app->lib_fav_only ? "No favorites marked in this system yet (Press X on a game)." : "No games.");
         return;
     }
@@ -623,6 +657,12 @@ static void render_rgb_studio(AppState *app, Color ac1, Color ac2) {
     const char *hk = "FN+L3 Cycle 36 Presets • FN+R3 Toggle Power";
     ui_draw_text(FONT_SMALL, 512 - ui_text_width(FONT_SMALL, hk) / 2, 248, C_TEXT_DIM, hk);
 
+    /* Top-right LED Master Power iOS Toggle badge */
+    draw_ios_toggle(940, 92, 42, 22, app->rgb_power_anim, false);
+    const char *pwr_tag = "PWR [X]";
+    ui_draw_text(FONT_SMALL, 932 - ui_text_width(FONT_SMALL, pwr_tag), 97,
+                 app->rgb.style != RGB_STYLE_OFF ? C_GREEN : C_TEXT_DIM, pwr_tag);
+
     /* Sub-tab Pills */
     const char *stabs[4] = {"Colors & Combos (36)", "Animations (7)", "Custom RGB / HSV Mixer", "Brightness & Hotkeys"};
     int sx = 24;
@@ -732,8 +772,9 @@ static void render_rgb_studio(AppState *app, Color ac1, Color ac2) {
             if (sel) ui_fill_rrect(44, y, 936, 34, 10, (Color){255, 255, 255, 22});
             ui_draw_text(FONT_MED, 60, y + 8, sel ? C_TEXT_PRI : C_TEXT_SEC, labels[i]);
             if (i == 0) {
-                ui_draw_text(FONT_MONO, 376, y + 9, app->rgb_sync_rings ? C_GREEN : C_TEXT_DIM,
-                             app->rgb_sync_rings ? "[ LINKED: BOTH STICKS MATCH ]" : "[ INDEPENDENT: LEFT & RIGHT ]");
+                draw_ios_toggle(376, y + 4, 50, 26, app->rgb_link_anim, sel);
+                ui_draw_text(FONT_MONO, 438, y + 9, app->rgb_sync_rings ? C_GREEN : C_TEXT_DIM,
+                             app->rgb_sync_rings ? "LINKED (Left = Right)" : "INDEPENDENT (Split L / R)");
             } else {
                 ui_fill_rrect(376, y + 12, 470, 10, 5, (Color){255, 255, 255, 22});
                 ui_fill_rrect(376, y + 12, (470 * vals[i]) / maxv[i], 10, 5, bcols[i]);
@@ -743,25 +784,41 @@ static void render_rgb_studio(AppState *app, Color ac1, Color ac2) {
             }
         }
     } else {
-        /* Brightness & Sleep Behavior */
-        ui_draw_text(FONT_TITLE, 52, 392, C_TEXT_PRI, "Master LED Brightness & Quick Hotkeys");
-        ui_draw_text(FONT_BODY, 52, 430, C_TEXT_SEC, "Use ◀ / ▶ to adjust brightness smoothly from 5% to 100% in real time.");
+        /* Master Power Toggle + Brightness & Sleep Behavior */
+        bool pwr_on = (app->rgb.style != RGB_STYLE_OFF);
+        bool r0 = (app->rgb_power_row == 0);
+        bool r1 = (app->rgb_power_row == 1);
 
-        ui_fill_rrect(52, 476, 760, 22, 11, (Color){255, 255, 255, 22});
-        ui_fill_rrect(52, 476, (760 * app->rgb.brightness) / 100, 22, 11, ac1);
+        ui_fill_glass(48, 376, 928, 58, 12,
+                      r0 ? (Color){ac1.r, ac1.g, ac1.b, 38} : (Color){12, 16, 28, 210},
+                      r0 ? ac1 : C_GLASS_RIM);
+        ui_draw_text(FONT_MED, 66, 387, r0 ? C_TEXT_PRI : C_TEXT_SEC, "LED Master Power");
+        ui_draw_text(FONT_SMALL, 66, 410, C_TEXT_DIM, "Toggle WS2812B thumbstick lighting ON or OFF ([A] / ◀▶ / [X])");
+        draw_ios_toggle(906, 391, 52, 28, app->rgb_power_anim, r0);
+        const char *plbl = pwr_on ? "ON" : "OFF";
+        ui_draw_text(FONT_MONO, 894 - ui_text_width(FONT_MONO, plbl), 398, pwr_on ? C_GREEN : C_TEXT_DIM, plbl);
+
+        ui_fill_glass(48, 444, 928, 86, 12,
+                      r1 ? (Color){ac1.r, ac1.g, ac1.b, 32} : (Color){12, 16, 28, 210},
+                      r1 ? ac1 : C_GLASS_RIM);
+        ui_draw_text(FONT_MED, 66, 456, r1 ? C_TEXT_PRI : C_TEXT_SEC, "Master LED Brightness");
+        ui_draw_text(FONT_SMALL, 66, 476, C_TEXT_DIM, "Adjust smoothly from 5% to 100% with ◀ / ▶");
+
+        ui_fill_rrect(66, 500, 810, 16, 8, (Color){255, 255, 255, 22});
+        ui_fill_rrect(66, 500, (810 * app->rgb.brightness) / 100, 16, 8, ac1);
         char bstr[16];
         snprintf(bstr, sizeof(bstr), "%d%%", app->rgb.brightness);
-        ui_draw_text(FONT_TITLE, 836, 474, C_TEXT_PRI, bstr);
+        ui_draw_text(FONT_TITLE, 896, 495, C_TEXT_PRI, bstr);
 
-        ui_fill_glass(52, 536, 440, 134, 14, (Color){12, 16, 28, 210}, C_GLASS_RIM);
-        ui_draw_text(FONT_MED, 74, 556, ac1, "Hardware Hotkeys Active Everywhere");
-        ui_draw_text(FONT_BODY, 74, 590, C_TEXT_SEC, "FN + L3 : Cycle through 36 RGB presets");
-        ui_draw_text(FONT_BODY, 74, 622, C_TEXT_SEC, "FN + R3 : Instant LEDs On / Off toggle");
+        ui_fill_glass(48, 544, 454, 146, 14, (Color){12, 16, 28, 210}, C_GLASS_RIM);
+        ui_draw_text(FONT_MED, 70, 564, ac1, "Hardware Hotkeys Active Everywhere");
+        ui_draw_text(FONT_BODY, 70, 600, C_TEXT_SEC, "FN + L3 : Cycle through 36 RGB presets");
+        ui_draw_text(FONT_BODY, 70, 632, C_TEXT_SEC, "FN + R3 : Instant LEDs On / Off toggle");
 
-        ui_fill_glass(514, 536, 452, 134, 14, (Color){12, 16, 28, 210}, C_GLASS_RIM);
-        ui_draw_text(FONT_MED, 536, 556, ac2, "Power & Sleep Integration");
-        ui_draw_text(FONT_BODY, 536, 590, C_TEXT_SEC, "LEDs fade dark on sleep and restore your");
-        ui_draw_text(FONT_BODY, 536, 622, C_TEXT_SEC, "exact dual-ring setup on wake.");
+        ui_fill_glass(518, 544, 458, 146, 14, (Color){12, 16, 28, 210}, C_GLASS_RIM);
+        ui_draw_text(FONT_MED, 540, 564, ac2, "Power & Sleep Integration");
+        ui_draw_text(FONT_BODY, 540, 600, C_TEXT_SEC, "LEDs fade dark on sleep and restore your");
+        ui_draw_text(FONT_BODY, 540, 632, C_TEXT_SEC, "exact dual-ring setup cleanly on wake.");
     }
 }
 
@@ -854,11 +911,16 @@ static void render_music(AppState *app, Color ac1, Color ac2) {
     /* Right Synced .LRC Lyrics Stage */
     ui_fill_glass(422, 78, 578, 632, 18, C_GLASS_BG, C_GLASS_RIM);
     ui_draw_text(FONT_MONO, 448, 96, C_TEXT_DIM, "SYNCED LYRICS STAGE");
-    if (app->media.bg_mode) {
-        int bgw = ui_text_width(FONT_MONO, "BG AUDIO ON") + 18;
-        ui_fill_rrect(980 - bgw, 92, bgw, 22, 7, (Color){42, 228, 148, 38});
-        ui_draw_text(FONT_MONO, 980 - bgw + 9, 96, C_GREEN, "BG AUDIO ON");
-    }
+    draw_ios_toggle(942, 92, 38, 20, app->music_bg_anim, false);
+    const char *bg_l = "BG [X]";
+    int bgl_w = ui_text_width(FONT_SMALL, bg_l);
+    ui_draw_text(FONT_SMALL, 936 - bgl_w, 96, app->media.bg_mode ? C_GREEN : C_TEXT_DIM, bg_l);
+
+    int sh_tx = 936 - bgl_w - 50;
+    draw_ios_toggle(sh_tx, 92, 38, 20, app->music_shuf_anim, false);
+    const char *sh_l = "SHUF [Y]";
+    int shl_w = ui_text_width(FONT_SMALL, sh_l);
+    ui_draw_text(FONT_SMALL, sh_tx - shl_w - 6, 96, app->media.shuffle ? C_GREEN : C_TEXT_DIM, sh_l);
 
     if (app->media.lrc_count <= 0) {
         ui_draw_text(FONT_TITLE, 464, 300, C_TEXT_PRI, "No Synced .lrc Lyrics For This Track");
@@ -1038,9 +1100,15 @@ static void render_sys_monitor(AppState *app, Color ac1, Color ac2) {
 
     /* Row 2 Right Top: FPS History Curve */
     ui_fill_glass(516, 252, 468, 212, 16, (Color){10, 14, 24, 230}, C_GLASS_RIM);
-    ui_draw_text(FONT_MED, 534, 266, C_TEXT_PRI, "REAL-TIME FPS STABILITY");
+    ui_draw_text(FONT_MED, 534, 266, C_TEXT_PRI, "FPS STABILITY");
     const char *fps_c_s = (app->settings.ui_fps_mode == 1) ? "30 FPS CAP" : (app->settings.ui_fps_mode == 2 ? "UNLOCKED" : "60 FPS CAP");
-    ui_draw_text(FONT_MONO, 966 - ui_text_width(FONT_MONO, fps_c_s), 268, C_GREEN, fps_c_s);
+    int fcw = ui_text_width(FONT_MONO, fps_c_s);
+    ui_draw_text(FONT_MONO, 966 - fcw, 268, C_GREEN, fps_c_s);
+    int fhx = 966 - fcw - 48;
+    draw_ios_toggle(fhx, 265, 36, 18, app->mon_fps_anim, false);
+    const char *hud_l = "HUD [Y]";
+    ui_draw_text(FONT_SMALL, fhx - ui_text_width(FONT_SMALL, hud_l) - 6, 268,
+                 app->settings.show_fps ? C_GREEN : C_TEXT_DIM, hud_l);
 
     int fx = 534, fy = 298, fw = 432, fh = 128;
     ui_draw_line(fx, fy, fx + fw, fy, (Color){255, 255, 255, 20});
@@ -1164,7 +1232,7 @@ static void render_system(AppState *app, Color ac1, Color ac2) {
     ui_fill_glass(24, 78, 976, 632, 18, C_GLASS_BG, C_GLASS_RIM);
 
     /* Sub-tab Pills inside System Console */
-    const char *stabs[3] = {"1. Settings (33)", "2. Live Perf & Network", "3. Controls & Remap"};
+    const char *stabs[3] = {"1. Settings (34)", "2. Live Perf & Network", "3. Controls & Remap"};
     int sx = 40;
     for (int i = 0; i < 3; i++) {
         int sw = 304;
@@ -1184,7 +1252,7 @@ static void render_system(AppState *app, Color ac1, Color ac2) {
         "NET", "NET", "NET",
         "DSP", "DSP", "DSP", "DSP", "DSP", "DSP",
         "AUD", "AUD", "AUD",
-        "INP", "INP", "INP", "INP", "INP",
+        "INP", "INP", "INP", "INP", "INP", "INP",
         "FPS", "FPS", "FPS",
         "GAM", "GAM", "GAM", "GAM",
         "PRF", "PRF",
@@ -1205,6 +1273,7 @@ static void render_system(AppState *app, Color ac1, Color ac2) {
         "Audio Output Route (Mute-Switch)",
         "Background Menu Music",
         "Vibration / Rumble Intensity",
+        "UI Haptic Feedback (Menu Clicks)",
         "Analog Stick Deadzone",
         "Analog Stick Sensitivity",
         "D-Pad & Button Tap/Repeat Speed",
@@ -1236,42 +1305,54 @@ static void render_system(AppState *app, Color ac1, Color ac2) {
     const char *asp_names[4] = {"Core Auto", "4:3 Classic", "1024x768 Full", "Integer Crisp"};
     const char *shd_names[3] = {"Sharp-Bilinear", "Smooth Bilinear", "Raw Pixels"};
 
+    bool is_bool[SYS_SETTING_COUNT] = {false};
+    bool bool_state[SYS_SETTING_COUNT] = {false};
+    is_bool[1]  = true; bool_state[1]  = app->sys.ssh_active;
+    is_bool[7]  = true; bool_state[7]  = app->settings.show_battery;
+    is_bool[11] = true; bool_state[11] = app->settings.bg_music;
+    is_bool[13] = true; bool_state[13] = app->settings.ui_haptics;
+    is_bool[19] = true; bool_state[19] = app->settings.show_fps;
+    is_bool[21] = true; bool_state[21] = app->settings.quick_mode;
+    is_bool[22] = true; bool_state[22] = app->settings.rewind_enabled;
+    is_bool[26] = true; bool_state[26] = app->settings.gpu_perf;
+
     char vals[SYS_SETTING_COUNT][96];
     if (app->sys.wifi_up) snprintf(vals[0], 96, "%s (%s)", app->sys.wifi_ssid, app->sys.wifi_ip[0] ? app->sys.wifi_ip : "OK");
     else                  snprintf(vals[0], 96, "Offline - [A] Connect");
-    snprintf(vals[1], 96, "%s", app->sys.ssh_active ? "ACTIVE (Port 22)" : "Disabled");
+    snprintf(vals[1], 96, "%s", app->sys.ssh_active ? "Port 22" : "OFF");
     snprintf(vals[2], 96, "%s - [A] Sync", app->sys.clock_str);
     snprintf(vals[3], 96, "< %d%% >", app->sys.brightness_pct);
     if (app->settings.dim_timer_min > 0) snprintf(vals[4], 96, "< %d min >", app->settings.dim_timer_min);
     else snprintf(vals[4], 96, "< Off >");
     snprintf(vals[5], 96, "< %s >", glow_names[app->settings.glow_level % 3]);
     snprintf(vals[6], 96, "< %s >", !app->settings.show_clock ? "Hidden" : (app->settings.clock_24h ? "Show 24h" : "Show 12h"));
-    snprintf(vals[7], 96, "< %s >", app->settings.show_battery ? "Shown" : "Hidden");
+    snprintf(vals[7], 96, "%s", app->settings.show_battery ? "ON" : "OFF");
     snprintf(vals[8], 96, "< %s >", start_names[st_idx]);
     snprintf(vals[9], 96, "< %d%% >", app->sys.volume_pct);
     snprintf(vals[10], 96, "< %s >", strcmp(app->sys.audio_path, "HP") == 0 ? "Headphones" : "Stereo SPK");
-    snprintf(vals[11], 96, "< %s >", app->settings.bg_music ? "Enabled" : "Off");
+    snprintf(vals[11], 96, "%s", app->settings.bg_music ? "ON" : "OFF");
     snprintf(vals[12], 96, "< %d%% >", app->settings.rumble_pct);
-    snprintf(vals[13], 96, "< %d%% >", app->settings.deadzone_pct);
-    snprintf(vals[14], 96, "< %d%% >", app->settings.stick_sens_pct);
-    snprintf(vals[15], 96, "< %s >", rep_names[app->settings.btn_repeat_spd % 3]);
-    snprintf(vals[16], 96, "Press [A] Open Mapper");
-    snprintf(vals[17], 96, "< %s >", fps_names[app->settings.ui_fps_mode % 3]);
-    snprintf(vals[18], 96, "< %s >", app->settings.show_fps ? "Show HUD" : "Off");
-    snprintf(vals[19], 96, "< %s >", ff_names[app->settings.ff_speed % 4]);
-    snprintf(vals[20], 96, "< %s >", app->settings.quick_mode ? "ON (Auto Save/Load)" : "Off");
-    snprintf(vals[21], 96, "< %s >", app->settings.rewind_enabled ? "Enabled" : "Off");
-    snprintf(vals[22], 96, "< %s >", asp_names[app->settings.aspect_mode % 4]);
-    snprintf(vals[23], 96, "< %s >", shd_names[app->settings.shader_mode % 3]);
-    snprintf(vals[24], 96, "< %s >", app->sys.gov_mode);
-    snprintf(vals[25], 96, "< %s >", app->settings.gpu_perf ? "520 MHz Locked" : "Dynamic");
-    snprintf(vals[26], 96, "< %s >", app->settings.sort_fav_first ? "Favorites First" : "A-Z Alpha");
-    snprintf(vals[27], 96, "< %s >", app->settings.default_grid ? "Boxart Grid" : "Detailed List");
-    snprintf(vals[28], 96, "%d Games • %d Audio", app->lib.game_count, app->media.track_count);
-    snprintf(vals[29], 96, "[A] Clear Caches");
-    snprintf(vals[30], 96, "%s", app->sys.use_es ? "Legacy ES Next" : "DLIIIV OS");
-    snprintf(vals[31], 96, "Restart Console");
-    snprintf(vals[32], 96, "Safe Shutdown");
+    snprintf(vals[13], 96, "%s", app->settings.ui_haptics ? "ON" : "OFF");
+    snprintf(vals[14], 96, "< %d%% >", app->settings.deadzone_pct);
+    snprintf(vals[15], 96, "< %d%% >", app->settings.stick_sens_pct);
+    snprintf(vals[16], 96, "< %s >", rep_names[app->settings.btn_repeat_spd % 3]);
+    snprintf(vals[17], 96, "Press [A] Open Mapper");
+    snprintf(vals[18], 96, "< %s >", fps_names[app->settings.ui_fps_mode % 3]);
+    snprintf(vals[19], 96, "%s", app->settings.show_fps ? "HUD ON" : "OFF");
+    snprintf(vals[20], 96, "< %s >", ff_names[app->settings.ff_speed % 4]);
+    snprintf(vals[21], 96, "%s", app->settings.quick_mode ? "Auto S/L" : "OFF");
+    snprintf(vals[22], 96, "%s", app->settings.rewind_enabled ? "ON" : "OFF");
+    snprintf(vals[23], 96, "< %s >", asp_names[app->settings.aspect_mode % 4]);
+    snprintf(vals[24], 96, "< %s >", shd_names[app->settings.shader_mode % 3]);
+    snprintf(vals[25], 96, "< %s >", app->sys.gov_mode);
+    snprintf(vals[26], 96, "%s", app->settings.gpu_perf ? "520 MHz" : "Dynamic");
+    snprintf(vals[27], 96, "< %s >", app->settings.sort_fav_first ? "Favorites First" : "A-Z Alpha");
+    snprintf(vals[28], 96, "< %s >", app->settings.default_grid ? "Boxart Grid" : "Detailed List");
+    snprintf(vals[29], 96, "%d Games • %d Audio", app->lib.game_count, app->media.track_count);
+    snprintf(vals[30], 96, "[A] Clear Caches");
+    snprintf(vals[31], 96, "%s", app->sys.use_es ? "Legacy ES Next" : "DLIIIV OS");
+    snprintf(vals[32], 96, "Restart Console");
+    snprintf(vals[33], 96, "Safe Shutdown");
 
     int vis = 8, row_h = 68;
     float tscroll = 0.0f;
@@ -1287,7 +1368,7 @@ static void render_system(AppState *app, Color ac1, Color ac2) {
         int y = 144 + i * row_h - (int)app->sys_scroll;
         if (y + row_h < 135 || y > 700) continue;
         bool sel = (app->sys_sel == i);
-        Color cat_col = (i < 3) ? ac1 : ((i >= 31) ? C_GOLD : (i >= 12 && i <= 25 ? ac2 : C_TEXT_DIM));
+        Color cat_col = (i < 3) ? ac1 : ((i >= 32) ? C_GOLD : (i >= 12 && i <= 26 ? ac2 : C_TEXT_DIM));
         ui_fill_glass(46, y, 932, 56, 12,
                       sel ? (Color){ac1.r, ac1.g, ac1.b, 38} : (Color){12, 16, 28, 210},
                       sel ? ac1 : C_GLASS_RIM);
@@ -1297,12 +1378,19 @@ static void render_system(AppState *app, Color ac1, Color ac2) {
         ui_draw_text(FONT_SMALL, 69, y + 21, cat_col, cats[i]);
 
         int vw = ui_text_width(FONT_MONO, vals[i]);
-        int max_lbl = 946 - vw - (62 + cw + 22);
+        int right_reserved = is_bool[i] ? (vw + 68) : vw;
+        int max_lbl = 946 - right_reserved - (62 + cw + 22);
         ui_draw_text_clip(FONT_MED, 62 + cw + 14, y + 19, max_lbl, sel ? C_TEXT_PRI : C_TEXT_SEC, labels[i]);
 
-        Color vc = (i == 0 && app->sys.wifi_up) || (i == 1 && app->sys.ssh_active) ? C_GREEN
-                   : ((i >= 31) ? C_GOLD : (sel ? ac1 : C_TEXT_PRI));
-        ui_draw_text(FONT_MONO, 956 - vw, y + 20, vc, vals[i]);
+        if (is_bool[i]) {
+            Color vc = bool_state[i] ? C_GREEN : C_TEXT_DIM;
+            ui_draw_text(FONT_MONO, 956 - 52 - 12 - vw, y + 20, vc, vals[i]);
+            draw_ios_toggle(956 - 52, y + 14, 52, 28, app->sys_toggle_anim[i], sel);
+        } else {
+            Color vc = (i == 0 && app->sys.wifi_up) ? C_GREEN
+                       : ((i >= 32) ? C_GOLD : (sel ? ac1 : C_TEXT_PRI));
+            ui_draw_text(FONT_MONO, 956 - vw, y + 20, vc, vals[i]);
+        }
     }
     ui_clear_clip();
 }
@@ -1424,6 +1512,23 @@ static void render_wifi_modal(AppState *app, Color ac1, Color ac2) {
 }
 
 void ui_render_app(AppState *app) {
+    bool snap = !app->toggles_inited;
+    app->toggles_inited = true;
+    step_toggle_anim(&app->sys_toggle_anim[1],  app->sys.ssh_active, snap);
+    step_toggle_anim(&app->sys_toggle_anim[7],  app->settings.show_battery, snap);
+    step_toggle_anim(&app->sys_toggle_anim[11], app->settings.bg_music, snap);
+    step_toggle_anim(&app->sys_toggle_anim[13], app->settings.ui_haptics, snap);
+    step_toggle_anim(&app->sys_toggle_anim[19], app->settings.show_fps, snap);
+    step_toggle_anim(&app->sys_toggle_anim[21], app->settings.quick_mode, snap);
+    step_toggle_anim(&app->sys_toggle_anim[22], app->settings.rewind_enabled, snap);
+    step_toggle_anim(&app->sys_toggle_anim[26], app->settings.gpu_perf, snap);
+    step_toggle_anim(&app->rgb_link_anim,       app->rgb_sync_rings, snap);
+    step_toggle_anim(&app->rgb_power_anim,      app->rgb.style != RGB_STYLE_OFF, snap);
+    step_toggle_anim(&app->music_bg_anim,       app->media.bg_mode, snap);
+    step_toggle_anim(&app->music_shuf_anim,     app->media.shuffle, snap);
+    step_toggle_anim(&app->lib_fav_anim,        app->lib_fav_only, snap);
+    step_toggle_anim(&app->mon_fps_anim,        app->settings.show_fps, snap);
+
     Color ac1 = rgb_accent(&app->rgb, true);
     Color ac2 = rgb_accent(&app->rgb, false);
 

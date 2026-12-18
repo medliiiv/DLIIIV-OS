@@ -169,6 +169,8 @@ static int cmp_sys_priority(const char *id) {
 void lib_init(GameLibrary *lib) {
     memset(lib, 0, sizeof(*lib));
     lib->port_sys_idx = -1;
+    lib->vis_sys_cached = -1;
+    lib->vis_gen = 1;
     lib->vis_idx = (int *)malloc((size_t)MAX_GAMES * sizeof(int));
 }
 
@@ -323,7 +325,27 @@ static void save_recents(const GameLibrary *lib) {
 void lib_toggle_favorite(GameLibrary *lib, int game_idx) {
     if (game_idx < 0 || game_idx >= lib->game_count) return;
     lib->games[game_idx].favorite = !lib->games[game_idx].favorite;
+    lib->vis_sys_cached = -1;
+    lib->vis_gen++;
     save_favorites(lib);
+}
+
+int lib_get_visible(GameLibrary *lib, int sys_idx, bool fav_only) {
+    if (!lib || !lib->vis_idx || sys_idx < 0 || sys_idx >= lib->sys_count) return 0;
+    if (lib->vis_sys_cached == sys_idx && lib->vis_fav_cached == fav_only) {
+        return lib->vis_count;
+    }
+    const SystemEntry *cs = &lib->systems[sys_idx];
+    int vn = 0;
+    for (int i = 0; i < cs->game_count && vn < MAX_GAMES; i++) {
+        int gi = cs->first_game + i;
+        if (fav_only && !lib->games[gi].favorite) continue;
+        lib->vis_idx[vn++] = gi;
+    }
+    lib->vis_count = vn;
+    lib->vis_sys_cached = sys_idx;
+    lib->vis_fav_cached = fav_only;
+    return vn;
 }
 
 static int cmp_str_ptr(const void *a, const void *b) {
@@ -478,6 +500,9 @@ void lib_scan_all(GameLibrary *lib) {
     lib->sys_count = 0;
     lib->game_count = 0;
     lib->port_sys_idx = -1;
+    lib->vis_sys_cached = -1;
+    lib->vis_count = 0;
+    lib->vis_gen++;
 
 #ifndef _WIN32
     /* Build candidate populated systems ordered cleanly by console priority */
@@ -619,6 +644,7 @@ void lib_launch_game(GameLibrary *lib, int game_idx, const RgbConfig *rgb_cfg) {
     save_recents(lib);
 
 #ifndef _WIN32
+    sys_bg_flush();
     ui_suspend_video();
 
     pid_t pid = fork();

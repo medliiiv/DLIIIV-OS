@@ -11,17 +11,21 @@
 
 #define DLIIIV_HOME_DIR     "/opt/dliiiv"
 #define DLIIIV_CONF_DIR     "/home/ark/.config/dliiiv"
-#define DLIIIV_RGB_CONF     "/etc/r36ux_rgb.conf"
-#define DLIIIV_RGB_LEGACY   "/etc/r36ux_rgb_mode"
-#define DLIIIV_RGB_PID      "/run/r36ux_ws2812.pid"
-#define DLIIIV_USE_ES_FLAG  "/opt/dliiiv/.use_emulationstation"
+#define DLIIIV_RGB_CONF         "/etc/r36ux_rgb.conf"
+#define DLIIIV_RGB_LEGACY       "/etc/r36ux_rgb_mode"
+#define DLIIIV_RGB_PID          "/run/r36ux_ws2812.pid"
+#define DLIIIV_RGB_PID_FALLBACK "/tmp/dliiiv_rgb.pid"
+#define DLIIIV_RGB_LIVE_LOCK    "/dev/shm/dliiiv_rgb_live"
+#define DLIIIV_RGB_ENERGY       "/dev/shm/dliiiv_rgb_energy"
+#define DLIIIV_RGB_HOTKEY_PID   "/run/r36ux_rgb_hotkey.pid"
+#define DLIIIV_USE_ES_FLAG      "/opt/dliiiv/.use_emulationstation"
 
 #define MAX_SYSTEMS         96
 #define MAX_GAMES           24576
 #define MAX_TRACKS          512
 #define MAX_MOVIES          256
 #define MAX_LRC_LINES       512
-#define TEX_CACHE_CAP       44
+#define TEX_CACHE_CAP       64
 
 typedef struct SDL_Window   SDL_Window;
 typedef struct SDL_Renderer SDL_Renderer;
@@ -92,8 +96,13 @@ void rgb_compute_8leds(const RgbConfig *cfg, double t_sec, float audio_energy, u
 int  rgb_hw_open(void);
 void rgb_hw_close(void);
 int  rgb_hw_send_8leds(const uint8_t rgb[8][3]);
+int  rgb_hw_preview_leds(const uint8_t rgb[8][3]);
+void rgb_hw_release_preview(void);
+void rgb_publish_audio_energy(float energy);
 void rgb_hw_apply_now(const RgbConfig *cfg);
 void rgb_notify_daemon_reload(const RgbConfig *cfg);
+bool rgb_hotkey_service_running(void);
+bool rgb_config_changed_since(long *io_mtime, long *io_nsec, long *io_size);
 void rgb_cycle_next(void);
 void rgb_toggle_power(void);
 
@@ -115,6 +124,7 @@ bool ui_init(void);
 void ui_shutdown(void);
 void ui_suspend_video(void);
 bool ui_resume_video(void);
+bool ui_has_vsync(void);
 void ui_draw_splash(const char *subtitle);
 void ui_begin_frame(uint8_t bg_r, uint8_t bg_g, uint8_t bg_b,
                     uint8_t halo1_r, uint8_t halo1_g, uint8_t halo1_b,
@@ -138,6 +148,7 @@ int  ui_draw_text_wrap(FontId fid, int x, int y, int max_w, int max_lines, int l
 
 SDL_Texture *ui_get_image_tex(const char *path, int *out_w, int *out_h);
 void ui_invalidate_image_tex(const char *path);
+void ui_clear_image_cache(void);
 void ui_draw_image_cover(SDL_Texture *tex, int tex_w, int tex_h, int x, int y, int w, int h, int radius, uint8_t alpha);
 void ui_draw_image_contain(SDL_Texture *tex, int tex_w, int tex_h, int x, int y, int w, int h, uint8_t alpha);
 
@@ -162,7 +173,7 @@ void     ui_audio_pause(bool pause_on);
 
 /* ---------- System / Hardware State & Settings ---------- */
 #define MAX_WIFI_NETS     24
-#define SYS_SETTING_COUNT 33
+#define SYS_SETTING_COUNT 34
 #define PERF_HIST_LEN     60
 
 typedef struct {
@@ -257,6 +268,9 @@ void sys_load_remap(const char *sys_id_or_null, ButtonRemap *out);
 void sys_save_remap(const char *sys_id_or_null, const ButtonRemap *rm, const AppSettings *st);
 void sys_clear_system_remap(const char *sys_id);
 void sys_perf_sample(PerfTelemetry *pt, const SysStatus *sys, double dt_sec);
+void sys_bg_start(void);
+void sys_bg_stop(void);
+void sys_bg_flush(void);
 void sys_refresh_status(SysStatus *st, bool force_net);
 void sys_set_brightness(int pct, SysStatus *st);
 void sys_set_brightness_raw_temp(int pct);
@@ -314,11 +328,16 @@ typedef struct {
     int         port_sys_idx;
     int         recents[24];
     int         recent_count;
+    int         vis_count;
+    int         vis_sys_cached;
+    bool        vis_fav_cached;
+    uint32_t    vis_gen;
 } GameLibrary;
 
 void lib_init(GameLibrary *lib);
 void lib_free(GameLibrary *lib);
 void lib_scan_all(GameLibrary *lib);
+int  lib_get_visible(GameLibrary *lib, int sys_idx, bool fav_only);
 void lib_toggle_favorite(GameLibrary *lib, int game_idx);
 void lib_launch_game(GameLibrary *lib, int game_idx, const RgbConfig *rgb_cfg);
 
@@ -411,8 +430,10 @@ typedef struct {
     int         rgb_subtab;     /* 0 = Presets/Combos, 1 = Animations, 2 = Mixer, 3 = Brightness/Power */
     int         rgb_preset_sel;
     int         rgb_anim_sel;
-    int         rgb_mixer_row;  /* 0=Sync L=R, 1..3=L RGB, 4..6=R RGB, 7=Hue, 8=Bright */
+    int         rgb_mixer_row;  /* 0=Sync L=R, 1..3=L RGB, 4..6=R RGB, 7=Bright */
+    int         rgb_power_row;  /* 0=LED Master Power iOS toggle, 1=Brightness bar */
     bool        rgb_sync_rings;
+    RgbStyle    rgb_last_active_style;
     float       rgb_hue_l;
     float       rgb_sat_l;
     float       rgb_val_l;
@@ -463,6 +484,16 @@ typedef struct {
     uint32_t    toast_until;
     float       tab_anim;
     double      anim_t;
+
+    /* Smooth animated iOS toggle state (0.0 = OFF, 1.0 = ON) */
+    bool        toggles_inited;
+    float       sys_toggle_anim[SYS_SETTING_COUNT];
+    float       rgb_link_anim;
+    float       rgb_power_anim;
+    float       music_bg_anim;
+    float       music_shuf_anim;
+    float       lib_fav_anim;
+    float       mon_fps_anim;
 } AppState;
 
 void ui_set_toast(AppState *app, const char *msg, uint32_t ms);

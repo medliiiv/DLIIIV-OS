@@ -15,22 +15,51 @@ static void on_sig(int sig) {
     g_quit = 1;
 }
 
+static void haptic_toggle_click(const AppState *app) {
+    if (!app->settings.ui_haptics) return;
+    int amp = app->settings.rumble_pct > 0 ? (app->settings.rumble_pct / 2 + 15) : 40;
+    if (amp > 100) amp = 100;
+    ui_rumble_pulse(amp, 28);
+}
+
+static void sync_rgb_ui_fields(AppState *app) {
+    app->rgb_anim_sel = (int)app->rgb.style;
+    if (app->rgb.style != RGB_STYLE_OFF) {
+        app->rgb_last_active_style = app->rgb.style;
+    } else if (app->rgb_last_active_style == RGB_STYLE_OFF) {
+        app->rgb_last_active_style = RGB_STYLE_SOLID;
+    }
+    app->rgb_sync_rings = (app->rgb.r1 == app->rgb.r2 && app->rgb.g1 == app->rgb.g2 && app->rgb.b1 == app->rgb.b2);
+    for (int i = 0; i < G_RGB_PRESETS_COUNT; i++) {
+        if (G_RGB_PRESETS[i].r1 == app->rgb.r1 && G_RGB_PRESETS[i].g1 == app->rgb.g1 && G_RGB_PRESETS[i].b1 == app->rgb.b1 &&
+            G_RGB_PRESETS[i].r2 == app->rgb.r2 && G_RGB_PRESETS[i].g2 == app->rgb.g2 && G_RGB_PRESETS[i].b2 == app->rgb.b2) {
+            app->rgb_preset_sel = i;
+            break;
+        }
+    }
+}
+
 static void apply_preset(AppState *app, int idx, bool persist) {
     if (idx < 0 || idx >= G_RGB_PRESETS_COUNT) return;
     const RgbPreset *p = &G_RGB_PRESETS[idx];
-    if (app->rgb.style == RGB_STYLE_OFF) app->rgb.style = p->style;
+    if (app->rgb.style == RGB_STYLE_OFF || app->rgb.style == RGB_STYLE_RAINBOW) {
+        app->rgb.style = p->style;
+    }
     app->rgb.r1 = p->r1; app->rgb.g1 = p->g1; app->rgb.b1 = p->b1;
     app->rgb.r2 = p->r2; app->rgb.g2 = p->g2; app->rgb.b2 = p->b2;
     app->rgb_sync_rings = !p->is_combo;
+    app->rgb_anim_sel = (int)app->rgb.style;
+    if (app->rgb.style != RGB_STYLE_OFF) app->rgb_last_active_style = app->rgb.style;
     snprintf(app->rgb.name, sizeof(app->rgb.name), "%s", p->label);
     if (persist) {
         rgb_save_config(&app->rgb);
         rgb_notify_daemon_reload(&app->rgb);
+        haptic_toggle_click(app);
         ui_set_toast(app, "RGB Configuration Saved", 1800);
     } else {
         uint8_t leds[8][3];
         rgb_compute_8leds(&app->rgb, app->anim_t, 0.0f, leds);
-        rgb_hw_send_8leds(leds);
+        rgb_hw_preview_leds(leds);
     }
 }
 
@@ -89,20 +118,24 @@ void ui_handle_input(AppState *app, const bool held[24], const bool pressed[24],
         return;
     }
 
-    /* Hardware RGB Quick Hotkeys inside DLIIIV OS too */
-    if (held[ACT_FN] && pressed[ACT_L3]) {
-        rgb_cycle_next();
-        rgb_load_config(&app->rgb);
-        char msg[80];
-        snprintf(msg, sizeof(msg), "RGB: %s", app->rgb.name);
-        ui_set_toast(app, msg, 1500);
-        return;
-    }
-    if (held[ACT_FN] && pressed[ACT_R3]) {
-        rgb_toggle_power();
-        rgb_load_config(&app->rgb);
-        ui_set_toast(app, app->rgb.style == RGB_STYLE_OFF ? "RGB LEDs Off" : "RGB LEDs On", 1500);
-        return;
+    /* Hardware RGB Quick Hotkeys fallback ONLY if background evdev daemon is not running */
+    if (!rgb_hotkey_service_running()) {
+        if (held[ACT_FN] && pressed[ACT_L3]) {
+            rgb_cycle_next();
+            rgb_load_config(&app->rgb);
+            sync_rgb_ui_fields(app);
+            char msg[80];
+            snprintf(msg, sizeof(msg), "RGB: %s", app->rgb.name);
+            ui_set_toast(app, msg, 1500);
+            return;
+        }
+        if (held[ACT_FN] && pressed[ACT_R3]) {
+            rgb_toggle_power();
+            rgb_load_config(&app->rgb);
+            sync_rgb_ui_fields(app);
+            ui_set_toast(app, app->rgb.style == RGB_STYLE_OFF ? "RGB LEDs Off" : "RGB LEDs On", 1500);
+            return;
+        }
     }
     if (app->tool_mode && ((held[ACT_FN] && pressed[ACT_START]) ||
         (pressed[ACT_B] && app->tab != TAB_LIBRARY && app->tab != TAB_MUSIC && !(app->tab == TAB_SYSTEM && app->sys_subtab == 2)))) {
@@ -237,10 +270,12 @@ void ui_handle_input(AppState *app, const bool held[24], const bool pressed[24],
 
     /* Global Tab Navigation */
     if (pressed[ACT_L1]) {
+        if (app->tab == TAB_RGB) rgb_hw_release_preview();
         app->tab = (AppTab)((app->tab + TAB_COUNT - 1) % TAB_COUNT);
         return;
     }
     if (pressed[ACT_R1]) {
+        if (app->tab == TAB_RGB) rgb_hw_release_preview();
         app->tab = (AppTab)((app->tab + 1) % TAB_COUNT);
         return;
     }
@@ -249,6 +284,7 @@ void ui_handle_input(AppState *app, const bool held[24], const bool pressed[24],
         return;
     }
     if (pressed[ACT_START] && app->tab != TAB_SYSTEM) {
+        if (app->tab == TAB_RGB) rgb_hw_release_preview();
         app->tab = TAB_SYSTEM;
         return;
     }
@@ -288,20 +324,13 @@ void ui_handle_input(AppState *app, const bool held[24], const bool pressed[24],
                 if (pressed[ACT_UP] || pressed[ACT_DOWN]) app->lib_game_sel = 0;
                 if (pressed[ACT_A] || pressed[ACT_RIGHT]) app->lib_focus = 1;
             } else {
-                const SystemEntry *cs = &app->lib.systems[app->lib_sys_sel];
+                int vn = lib_get_visible(&app->lib, app->lib_sys_sel, app->lib_fav_only);
                 int *vis = app->lib.vis_idx;
-                int vn = 0;
-                if (vis) {
-                    for (int i = 0; i < cs->game_count && vn < MAX_GAMES; i++) {
-                        int gi = cs->first_game + i;
-                        if (app->lib_fav_only && !app->lib.games[gi].favorite) continue;
-                        vis[vn++] = gi;
-                    }
-                }
                 if (pressed[ACT_B]) { app->lib_focus = 0; break; }
-                if (pressed[ACT_X]) { app->lib_grid_mode = !app->lib_grid_mode; break; }
-                if (pressed[ACT_Y]) { app->lib_fav_only = !app->lib_fav_only; app->lib_game_sel = 0; break; }
-                if (vn <= 0) break;
+                if (pressed[ACT_X]) { app->lib_grid_mode = !app->lib_grid_mode; haptic_toggle_click(app); break; }
+                if (pressed[ACT_Y]) { app->lib_fav_only = !app->lib_fav_only; app->lib_game_sel = 0; haptic_toggle_click(app); break; }
+                if (!vis || vn <= 0) break;
+                if (app->lib_game_sel >= vn) app->lib_game_sel = vn - 1;
 
                 if (app->lib_grid_mode) {
                     if (pressed[ACT_LEFT])  app->lib_game_sel = clampi(app->lib_game_sel - 1, 0, vn - 1);
@@ -350,12 +379,19 @@ void ui_handle_input(AppState *app, const bool held[24], const bool pressed[24],
         }
 
         case TAB_RGB: {
-            if (pressed[ACT_L2]) { app->rgb_subtab = (app->rgb_subtab + 3) % 4; break; }
-            if (pressed[ACT_R2]) { app->rgb_subtab = (app->rgb_subtab + 1) % 4; break; }
+            if (pressed[ACT_L2]) { rgb_hw_release_preview(); app->rgb_subtab = (app->rgb_subtab + 3) % 4; break; }
+            if (pressed[ACT_R2]) { rgb_hw_release_preview(); app->rgb_subtab = (app->rgb_subtab + 1) % 4; break; }
             if (pressed[ACT_X]) {
-                app->rgb.style = (app->rgb.style == RGB_STYLE_OFF) ? RGB_STYLE_SOLID : RGB_STYLE_OFF;
+                if (app->rgb.style == RGB_STYLE_OFF) {
+                    app->rgb.style = (app->rgb_last_active_style != RGB_STYLE_OFF) ? app->rgb_last_active_style : RGB_STYLE_SOLID;
+                } else {
+                    app->rgb_last_active_style = app->rgb.style;
+                    app->rgb.style = RGB_STYLE_OFF;
+                }
+                app->rgb_anim_sel = (int)app->rgb.style;
                 rgb_save_config(&app->rgb);
                 rgb_notify_daemon_reload(&app->rgb);
+                haptic_toggle_click(app);
                 ui_set_toast(app, app->rgb.style == RGB_STYLE_OFF ? "RGB LEDs Off" : "RGB LEDs Enabled", 1500);
                 break;
             }
@@ -371,6 +407,10 @@ void ui_handle_input(AppState *app, const bool held[24], const bool pressed[24],
                     if (app->rgb_sync_rings) {
                         app->rgb.r2 = app->rgb.r1; app->rgb.g2 = app->rgb.g1; app->rgb.b2 = app->rgb.b1;
                     }
+                    uint8_t leds[8][3];
+                    rgb_compute_8leds(&app->rgb, app->anim_t, 0.0f, leds);
+                    rgb_hw_preview_leds(leds);
+                    haptic_toggle_click(app);
                 }
             }
 
@@ -384,24 +424,48 @@ void ui_handle_input(AppState *app, const bool held[24], const bool pressed[24],
                 }
                 if (pressed[ACT_A]) apply_preset(app, app->rgb_preset_sel, true);
             } else if (app->rgb_subtab == 1) {
+                int prev_anim = app->rgb_anim_sel;
                 if (pressed[ACT_LEFT])  app->rgb_anim_sel = clampi(app->rgb_anim_sel - 1, 0, 6);
                 if (pressed[ACT_RIGHT]) app->rgb_anim_sel = clampi(app->rgb_anim_sel + 1, 0, 6);
                 if (pressed[ACT_UP])    app->rgb_anim_sel = clampi(app->rgb_anim_sel - 2, 0, 6);
                 if (pressed[ACT_DOWN])  app->rgb_anim_sel = clampi(app->rgb_anim_sel + 2, 0, 6);
+                if (app->rgb_anim_sel != prev_anim) {
+                    RgbConfig tmp = app->rgb;
+                    tmp.style = (RgbStyle)app->rgb_anim_sel;
+                    uint8_t leds[8][3];
+                    rgb_compute_8leds(&tmp, app->anim_t, 0.45f, leds);
+                    rgb_hw_preview_leds(leds);
+                }
                 if (pressed[ACT_A]) {
                     app->rgb.style = (RgbStyle)app->rgb_anim_sel;
+                    if (app->rgb.style != RGB_STYLE_OFF) app->rgb_last_active_style = app->rgb.style;
                     rgb_save_config(&app->rgb);
                     rgb_notify_daemon_reload(&app->rgb);
+                    haptic_toggle_click(app);
                     ui_set_toast(app, "Animation Mode Applied", 1600);
                 }
             } else if (app->rgb_subtab == 2) {
                 if (pressed[ACT_UP])   app->rgb_mixer_row = clampi(app->rgb_mixer_row - 1, 0, 7);
                 if (pressed[ACT_DOWN]) app->rgb_mixer_row = clampi(app->rgb_mixer_row + 1, 0, 7);
                 int delta = pressed[ACT_RIGHT] ? 10 : (pressed[ACT_LEFT] ? -10 : 0);
+                if (app->rgb_mixer_row == 0 && (delta != 0 || pressed[ACT_A])) {
+                    app->rgb_sync_rings = !app->rgb_sync_rings;
+                    if (app->rgb_sync_rings) {
+                        app->rgb.r2 = app->rgb.r1; app->rgb.g2 = app->rgb.g1; app->rgb.b2 = app->rgb.b1;
+                    }
+                    uint8_t leds[8][3];
+                    rgb_compute_8leds(&app->rgb, app->anim_t, 0.0f, leds);
+                    rgb_hw_preview_leds(leds);
+                    haptic_toggle_click(app);
+                    break;
+                }
                 if (delta != 0) {
-                    if (app->rgb_mixer_row == 0) {
-                        app->rgb_sync_rings = !app->rgb_sync_rings;
-                    } else if (app->rgb_mixer_row <= 3) {
+                    if (app->rgb.style == RGB_STYLE_OFF || app->rgb.style == RGB_STYLE_RAINBOW) {
+                        app->rgb.style = RGB_STYLE_SOLID;
+                        app->rgb_anim_sel = (int)RGB_STYLE_SOLID;
+                        app->rgb_last_active_style = RGB_STYLE_SOLID;
+                    }
+                    if (app->rgb_mixer_row <= 3) {
                         if (app->rgb_mixer_row == 1) app->rgb.r1 = (uint8_t)clampi((int)app->rgb.r1 + delta, 0, 255);
                         if (app->rgb_mixer_row == 2) app->rgb.g1 = (uint8_t)clampi((int)app->rgb.g1 + delta, 0, 255);
                         if (app->rgb_mixer_row == 3) app->rgb.b1 = (uint8_t)clampi((int)app->rgb.b1 + delta, 0, 255);
@@ -419,20 +483,46 @@ void ui_handle_input(AppState *app, const bool held[24], const bool pressed[24],
                     snprintf(app->rgb.name, sizeof(app->rgb.name), "Custom Mix");
                     uint8_t leds[8][3];
                     rgb_compute_8leds(&app->rgb, app->anim_t, 0.0f, leds);
-                    rgb_hw_send_8leds(leds);
+                    rgb_hw_preview_leds(leds);
                 }
                 if (pressed[ACT_A]) {
+                    if (app->rgb.style == RGB_STYLE_OFF) {
+                        app->rgb.style = RGB_STYLE_SOLID;
+                        app->rgb_anim_sel = (int)RGB_STYLE_SOLID;
+                    }
                     rgb_save_config(&app->rgb);
                     rgb_notify_daemon_reload(&app->rgb);
+                    haptic_toggle_click(app);
                     ui_set_toast(app, "Custom RGB Saved", 1600);
                 }
             } else {
-                if (pressed[ACT_LEFT])  app->rgb.brightness = clampi(app->rgb.brightness - 5, 5, 100);
-                if (pressed[ACT_RIGHT]) app->rgb.brightness = clampi(app->rgb.brightness + 5, 5, 100);
-                if (pressed[ACT_LEFT] || pressed[ACT_RIGHT] || pressed[ACT_A]) {
-                    rgb_save_config(&app->rgb);
-                    rgb_notify_daemon_reload(&app->rgb);
-                    if (pressed[ACT_A]) ui_set_toast(app, "Brightness Saved", 1400);
+                if (pressed[ACT_UP])   app->rgb_power_row = 0;
+                if (pressed[ACT_DOWN]) app->rgb_power_row = 1;
+                if (app->rgb_power_row == 0) {
+                    if (pressed[ACT_A] || pressed[ACT_LEFT] || pressed[ACT_RIGHT]) {
+                        if (app->rgb.style == RGB_STYLE_OFF) {
+                            app->rgb.style = (app->rgb_last_active_style != RGB_STYLE_OFF) ? app->rgb_last_active_style : RGB_STYLE_SOLID;
+                        } else {
+                            app->rgb_last_active_style = app->rgb.style;
+                            app->rgb.style = RGB_STYLE_OFF;
+                        }
+                        app->rgb_anim_sel = (int)app->rgb.style;
+                        rgb_save_config(&app->rgb);
+                        rgb_notify_daemon_reload(&app->rgb);
+                        haptic_toggle_click(app);
+                        ui_set_toast(app, app->rgb.style == RGB_STYLE_OFF ? "RGB LEDs Off" : "RGB LEDs Enabled", 1500);
+                    }
+                } else {
+                    if (pressed[ACT_LEFT])  app->rgb.brightness = clampi(app->rgb.brightness - 5, 5, 100);
+                    if (pressed[ACT_RIGHT]) app->rgb.brightness = clampi(app->rgb.brightness + 5, 5, 100);
+                    if (pressed[ACT_LEFT] || pressed[ACT_RIGHT] || pressed[ACT_A]) {
+                        rgb_save_config(&app->rgb);
+                        rgb_notify_daemon_reload(&app->rgb);
+                        if (pressed[ACT_A]) {
+                            haptic_toggle_click(app);
+                            ui_set_toast(app, "Brightness Saved", 1400);
+                        }
+                    }
                 }
             }
             break;
@@ -451,10 +541,14 @@ void ui_handle_input(AppState *app, const bool held[24], const bool pressed[24],
             if (pressed[ACT_B]) media_stop_music(&app->media);
             if (pressed[ACT_X]) {
                 app->media.bg_mode = !app->media.bg_mode;
+                app->settings.bg_music = app->media.bg_mode;
+                sys_save_settings(&app->settings);
+                haptic_toggle_click(app);
                 ui_set_toast(app, app->media.bg_mode ? "Background Music Enabled" : "Background Music Off", 1500);
             }
             if (pressed[ACT_Y]) {
                 app->media.shuffle = !app->media.shuffle;
+                haptic_toggle_click(app);
                 ui_set_toast(app, app->media.shuffle ? "Shuffle On" : "Shuffle Off", 1400);
             }
             if (pressed[ACT_L2]) media_seek_rel(&app->media, -10.0);
@@ -467,6 +561,11 @@ void ui_handle_input(AppState *app, const bool held[24], const bool pressed[24],
         case TAB_MOVIES: {
             if (pressed[ACT_X]) {
                 media_scan(&app->media);
+                if (app->media.movie_count > 0) {
+                    app->movie_sel = clampi(app->movie_sel, 0, app->media.movie_count - 1);
+                } else {
+                    app->movie_sel = 0;
+                }
                 ui_set_toast(app, "Media Folders Rescanned", 1600);
             }
             if (app->media.movie_count <= 0) break;
@@ -599,7 +698,7 @@ void ui_handle_input(AppState *app, const bool held[24], const bool pressed[24],
                 break;
             }
 
-            /* Sub-Tab 0: 33 Categorized Settings */
+            /* Sub-Tab 0: 34 Categorized Settings */
             if (pressed[ACT_UP])   app->sys_sel = clampi(app->sys_sel - 1, 0, SYS_SETTING_COUNT - 1);
             if (pressed[ACT_DOWN]) app->sys_sel = clampi(app->sys_sel + 1, 0, SYS_SETTING_COUNT - 1);
             if (pressed[ACT_X]) {
@@ -619,6 +718,7 @@ void ui_handle_input(AppState *app, const bool held[24], const bool pressed[24],
                 app->settings.ssh_enabled = !app->sys.ssh_active;
                 sys_set_ssh(app->settings.ssh_enabled, &app->sys);
                 sys_save_settings(&app->settings);
+                haptic_toggle_click(app);
                 ui_set_toast(app, app->sys.ssh_active ? "SSH Server Enabled" : "SSH Server Disabled", 1600);
             } else if (s == 2 && pressed[ACT_A]) {
                 char msg[96];
@@ -649,6 +749,7 @@ void ui_handle_input(AppState *app, const bool held[24], const bool pressed[24],
             } else if (s == 7 && chg) {
                 app->settings.show_battery = !app->settings.show_battery;
                 sys_save_settings(&app->settings);
+                haptic_toggle_click(app);
             } else if (s == 8 && chg) {
                 static const int tabs_ring[4] = {TAB_HOME, TAB_LIBRARY, TAB_PORTS, TAB_MUSIC};
                 int idx = 0;
@@ -665,99 +766,114 @@ void ui_handle_input(AppState *app, const bool held[24], const bool pressed[24],
                 app->settings.bg_music = !app->settings.bg_music;
                 app->media.bg_mode = app->settings.bg_music;
                 sys_save_settings(&app->settings);
+                haptic_toggle_click(app);
             } else if (s == 12 && chg) {
                 app->settings.rumble_pct = clampi(app->settings.rumble_pct + (dir ? dir * 25 : 25), 0, 100);
                 sys_save_settings(&app->settings);
                 sys_sync_retroarch(&app->settings, &app->uni_remap);
                 ui_rumble_pulse(app->settings.rumble_pct, 120);
             } else if (s == 13 && chg) {
+                app->settings.ui_haptics = !app->settings.ui_haptics;
+                sys_save_settings(&app->settings);
+                haptic_toggle_click(app);
+            } else if (s == 14 && chg) {
                 app->settings.deadzone_pct = clampi(app->settings.deadzone_pct + (dir ? dir * 5 : 5), 5, 45);
                 sys_save_settings(&app->settings);
                 sys_sync_retroarch(&app->settings, &app->uni_remap);
                 ui_set_input_tuning(app->settings.deadzone_pct, app->settings.stick_sens_pct,
                                     app->settings.btn_repeat_spd, app->uni_remap.phys_btn);
-            } else if (s == 14 && chg) {
+            } else if (s == 15 && chg) {
                 app->settings.stick_sens_pct = clampi(app->settings.stick_sens_pct + (dir ? dir * 10 : 10), 50, 200);
                 sys_save_settings(&app->settings);
                 sys_sync_retroarch(&app->settings, &app->uni_remap);
                 ui_set_input_tuning(app->settings.deadzone_pct, app->settings.stick_sens_pct,
                                     app->settings.btn_repeat_spd, app->uni_remap.phys_btn);
-            } else if (s == 15 && chg) {
+            } else if (s == 16 && chg) {
                 app->settings.btn_repeat_spd = (app->settings.btn_repeat_spd + (dir < 0 ? 2 : 1)) % 3;
                 sys_save_settings(&app->settings);
                 ui_set_input_tuning(app->settings.deadzone_pct, app->settings.stick_sens_pct,
                                     app->settings.btn_repeat_spd, app->uni_remap.phys_btn);
-            } else if (s == 16 && pressed[ACT_A]) {
+            } else if (s == 17 && pressed[ACT_A]) {
                 app->sys_subtab = 2;
                 app->ctrl_focus = 1;
-            } else if (s == 17 && chg) {
+            } else if (s == 18 && chg) {
                 app->settings.ui_fps_mode = (app->settings.ui_fps_mode + (dir < 0 ? 2 : 1)) % 3;
                 sys_save_settings(&app->settings);
                 sys_sync_retroarch(&app->settings, &app->uni_remap);
-            } else if (s == 18 && chg) {
+            } else if (s == 19 && chg) {
                 app->settings.show_fps = !app->settings.show_fps;
                 sys_save_settings(&app->settings);
                 sys_sync_retroarch(&app->settings, &app->uni_remap);
-            } else if (s == 19 && chg) {
+                haptic_toggle_click(app);
+            } else if (s == 20 && chg) {
                 app->settings.ff_speed = (app->settings.ff_speed + (dir < 0 ? 3 : 1)) % 4;
                 sys_save_settings(&app->settings);
                 sys_sync_retroarch(&app->settings, &app->uni_remap);
-            } else if (s == 20 && chg) {
+            } else if (s == 21 && chg) {
                 app->settings.quick_mode = !app->settings.quick_mode;
                 sys_save_settings(&app->settings);
                 sys_sync_retroarch(&app->settings, &app->uni_remap);
+                haptic_toggle_click(app);
                 ui_set_toast(app, app->settings.quick_mode ? "Quick Mode ON (Auto Save & Load)" : "Quick Mode OFF", 1600);
-            } else if (s == 21 && chg) {
+            } else if (s == 22 && chg) {
                 app->settings.rewind_enabled = !app->settings.rewind_enabled;
                 sys_save_settings(&app->settings);
                 sys_sync_retroarch(&app->settings, &app->uni_remap);
-            } else if (s == 22 && chg) {
+                haptic_toggle_click(app);
+            } else if (s == 23 && chg) {
                 app->settings.aspect_mode = (app->settings.aspect_mode + (dir < 0 ? 3 : 1)) % 4;
                 sys_save_settings(&app->settings);
                 sys_sync_retroarch(&app->settings, &app->uni_remap);
-            } else if (s == 23 && chg) {
+            } else if (s == 24 && chg) {
                 app->settings.shader_mode = (app->settings.shader_mode + (dir < 0 ? 2 : 1)) % 3;
                 app->settings.ra_shader = (app->settings.shader_mode == 0);
                 sys_save_settings(&app->settings);
                 sys_sync_retroarch(&app->settings, &app->uni_remap);
-            } else if (s == 24 && chg) {
+            } else if (s == 25 && chg) {
                 static const char *govs[3] = {"performance", "ondemand", "powersave"};
                 int idx = 0;
                 for (int k = 0; k < 3; k++) if (strcmp(app->sys.gov_mode, govs[k]) == 0) { idx = k; break; }
                 idx = (idx + (dir < 0 ? 2 : 1)) % 3;
                 sys_set_governor(govs[idx], &app->sys);
                 ui_set_toast(app, app->sys.gov_mode, 1400);
-            } else if (s == 25 && chg) {
+            } else if (s == 26 && chg) {
                 app->settings.gpu_perf = !app->settings.gpu_perf;
                 sys_set_gpu_perf(app->settings.gpu_perf, &app->sys);
                 sys_save_settings(&app->settings);
-            } else if (s == 26 && chg) {
+                haptic_toggle_click(app);
+            } else if (s == 27 && chg) {
                 app->settings.sort_fav_first = !app->settings.sort_fav_first;
                 app->lib.sort_fav_first = app->settings.sort_fav_first;
                 sys_save_settings(&app->settings);
                 lib_scan_all(&app->lib);
                 if (app->ctrl_scope_idx > app->lib.sys_count) app->ctrl_scope_idx = 0;
+                if (app->home_recent_sel >= app->lib.recent_count) app->home_recent_sel = 0;
                 ui_set_toast(app, app->settings.sort_fav_first ? "Sorted: Favorites First" : "Sorted: Alphabetical", 1500);
-            } else if (s == 27 && chg) {
+            } else if (s == 28 && chg) {
                 app->settings.default_grid = !app->settings.default_grid;
                 app->lib_grid_mode = app->settings.default_grid;
                 sys_save_settings(&app->settings);
-            } else if (s == 28 && pressed[ACT_A]) {
+            } else if (s == 29 && pressed[ACT_A]) {
                 ui_draw_busy_overlay("RESCANNING CONSOLE...", "Scanning ROMs, Ports, Music & Movies");
                 lib_scan_all(&app->lib);
                 media_scan(&app->media);
                 if (app->ctrl_scope_idx > app->lib.sys_count) app->ctrl_scope_idx = 0;
+                if (app->home_recent_sel >= app->lib.recent_count) app->home_recent_sel = 0;
+                if (app->lib.sys_count > 0 && app->lib_sys_sel >= app->lib.sys_count) app->lib_sys_sel = app->lib.sys_count - 1;
+                if (app->media.track_count > 0 && app->music_sel >= app->media.track_count) app->music_sel = app->media.track_count - 1;
+                if (app->media.movie_count > 0 && app->movie_sel >= app->media.movie_count) app->movie_sel = app->media.movie_count - 1;
                 ui_set_toast(app, "All Libraries & Media Rescanned", 1800);
-            } else if (s == 29 && pressed[ACT_A]) {
-                sys_clear_thumb_cache();
-                ui_set_toast(app, "Thumbnail Cache Cleared", 1500);
             } else if (s == 30 && pressed[ACT_A]) {
-                app->confirm_modal = true;
-                app->confirm_action = 1;
+                sys_clear_thumb_cache();
+                for (int mi = 0; mi < app->media.movie_count; mi++) app->media.movies[mi].thumb_path[0] = '\0';
+                ui_set_toast(app, "Thumbnail Cache Cleared", 1500);
             } else if (s == 31 && pressed[ACT_A]) {
                 app->confirm_modal = true;
-                app->confirm_action = 2;
+                app->confirm_action = 1;
             } else if (s == 32 && pressed[ACT_A]) {
+                app->confirm_modal = true;
+                app->confirm_action = 2;
+            } else if (s == 33 && pressed[ACT_A]) {
                 app->confirm_modal = true;
                 app->confirm_action = 3;
             }
@@ -797,11 +913,17 @@ int main(int argc, char **argv) {
         }
     }
 
+    sys_bg_start();
+
     rgb_load_config(&app->rgb);
+    sync_rgb_ui_fields(app);
     rgb_notify_daemon_reload(&app->rgb);
+    long rgb_mt = 0, rgb_ns = 0, rgb_sz = 0;
+    rgb_config_changed_since(&rgb_mt, &rgb_ns, &rgb_sz);
 
     if (!ui_init()) {
         fprintf(stderr, "[dliiiv-os] Failed to initialize SDL2 KMSDRM video.\n");
+        sys_bg_stop();
         free(app);
         return 1;
     }
@@ -820,6 +942,8 @@ int main(int argc, char **argv) {
     bool held[24] = {0}, pressed[24] = {0};
     uint32_t last_t = ui_ticks();
     uint32_t last_hw = last_t;
+    uint32_t last_rgb_watch = last_t;
+    bool was_synth_live = false;
     app->last_input_ms = last_t;
     double last_rgb_tx = 0.0;
 
@@ -854,6 +978,28 @@ int main(int argc, char **argv) {
 
         ui_handle_input(app, held, pressed, lx, ly, rx, ry);
 
+        /* Sync UI when external hotkey daemon (FN+L3 / FN+R3) updates /etc/r36ux_rgb.conf */
+        if (now - last_rgb_watch >= 200u) {
+            last_rgb_watch = now;
+            if (rgb_config_changed_since(&rgb_mt, &rgb_ns, &rgb_sz)) {
+                RgbConfig disk_cfg;
+                if (rgb_load_config(&disk_cfg) == 0) {
+                    bool changed = (disk_cfg.style != app->rgb.style ||
+                                    disk_cfg.r1 != app->rgb.r1 || disk_cfg.g1 != app->rgb.g1 || disk_cfg.b1 != app->rgb.b1 ||
+                                    disk_cfg.r2 != app->rgb.r2 || disk_cfg.g2 != app->rgb.g2 || disk_cfg.b2 != app->rgb.b2 ||
+                                    disk_cfg.brightness != app->rgb.brightness ||
+                                    strcmp(disk_cfg.name, app->rgb.name) != 0);
+                    if (changed) {
+                        app->rgb = disk_cfg;
+                        sync_rgb_ui_fields(app);
+                        char msg[80];
+                        snprintf(msg, sizeof(msg), "RGB: %s", app->rgb.name);
+                        ui_set_toast(app, msg, 1500);
+                    }
+                }
+            }
+        }
+
         if (app->media.playing) {
             if (app->tab == TAB_MUSIC || app->media.bg_mode) {
                 media_tick(&app->media, dt);
@@ -866,15 +1012,22 @@ int main(int argc, char **argv) {
             last_hw = now;
         }
 
-        /* Live Synth/Reactive hardware push inside RGB/Music views */
-        if (app->rgb.style == RGB_STYLE_SYNTH && app->anim_t - last_rgb_tx >= 0.033) {
-            last_rgb_tx = app->anim_t;
-            float e = 0.0f;
-            for (int b = 0; b < 12; b++) e += app->media.spectrum[b];
-            e /= 12.0f;
-            uint8_t leds[8][3];
-            rgb_compute_8leds(&app->rgb, app->anim_t, e, leds);
-            rgb_hw_send_8leds(leds);
+        /* Live Synth/Reactive hardware push without colliding with background daemon */
+        if (app->rgb.style == RGB_STYLE_SYNTH) {
+            if (app->anim_t - last_rgb_tx >= 0.033) {
+                last_rgb_tx = app->anim_t;
+                float e = 0.0f;
+                for (int b = 0; b < 12; b++) e += app->media.spectrum[b];
+                e /= 12.0f;
+                rgb_publish_audio_energy(e);
+                uint8_t leds[8][3];
+                rgb_compute_8leds(&app->rgb, app->anim_t, e, leds);
+                rgb_hw_preview_leds(leds);
+                was_synth_live = true;
+            }
+        } else if (was_synth_live) {
+            was_synth_live = false;
+            rgb_hw_release_preview();
         }
 
         if (app->tab == TAB_MOVIES) {
@@ -883,14 +1036,19 @@ int main(int argc, char **argv) {
 
         ui_render_app(app);
 
-        uint32_t target_ms = (app->settings.ui_fps_mode == 1) ? 33u : (app->settings.ui_fps_mode == 2 ? 1u : 16u);
         uint32_t spent = ui_ticks() - now;
-        if (spent < target_ms) ui_sleep_ms(target_ms - spent);
+        if (app->settings.ui_fps_mode == 1) {
+            if (spent < 33u) ui_sleep_ms(33u - spent);
+        } else if (app->settings.ui_fps_mode == 0 && !ui_has_vsync()) {
+            if (spent < 16u) ui_sleep_ms(16u - spent);
+        }
     }
 
+    rgb_hw_release_preview();
     media_shutdown(&app->media);
     lib_free(&app->lib);
     ui_shutdown();
+    sys_bg_stop();
     rgb_hw_close();
     free(app);
     return 0;

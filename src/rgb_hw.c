@@ -12,8 +12,11 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <dirent.h>
+#include <errno.h>
+#include <time.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #endif
 
 #ifndef M_PI
@@ -175,26 +178,103 @@ int rgb_load_config(RgbConfig *cfg) {
     return 0;
 }
 
+static int write_all_fd(int fd, const char *buf, size_t len) {
+#ifndef _WIN32
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, buf + off, len - off);
+        if (n <= 0) {
+            if (n < 0 && errno == EINTR) continue;
+            return -1;
+        }
+        off += (size_t)n;
+    }
+    return 0;
+#else
+    (void)fd; (void)buf; (void)len;
+    return -1;
+#endif
+}
+
 int rgb_save_config(const RgbConfig *cfg) {
 #ifdef _WIN32
     (void)cfg;
+    (void)write_all_fd;
     return 0;
 #else
-    FILE *f = fopen(DLIIIV_RGB_CONF, "w");
-    if (!f) return -1;
-    fprintf(f, "RGB_STYLE=\"%s\"\n", rgb_style_name(cfg->style));
-    fprintf(f, "RGB_COLOR=\"%02X%02X%02X\"\n", cfg->r1, cfg->g1, cfg->b1);
-    fprintf(f, "RGB_COLOR2=\"%02X%02X%02X\"\n", cfg->r2, cfg->g2, cfg->b2);
-    fprintf(f, "RGB_BRIGHTNESS=\"%d\"\n", cfg->brightness);
-    fprintf(f, "RGB_NAME=\"%s\"\n", cfg->name[0] ? cfg->name : "Custom");
-    fclose(f);
+    char buf[384];
+    int blen = snprintf(buf, sizeof(buf),
+                        "RGB_STYLE=\"%s\"\n"
+                        "RGB_COLOR=\"%02X%02X%02X\"\n"
+                        "RGB_COLOR2=\"%02X%02X%02X\"\n"
+                        "RGB_BRIGHTNESS=\"%d\"\n"
+                        "RGB_NAME=\"%s\"\n",
+                        rgb_style_name(cfg->style),
+                        cfg->r1, cfg->g1, cfg->b1,
+                        cfg->r2, cfg->g2, cfg->b2,
+                        cfg->brightness,
+                        cfg->name[0] ? cfg->name : "Custom");
+    if (blen <= 0) return -1;
+    size_t len = (size_t)blen;
+    if (len >= sizeof(buf)) len = sizeof(buf) - 1;
 
-    FILE *lf = fopen(DLIIIV_RGB_LEGACY, "w");
-    if (lf) {
-        fprintf(lf, "%s:%02X%02X%02X:%d\n", rgb_style_name(cfg->style), cfg->r1, cfg->g1, cfg->b1, cfg->brightness);
-        fclose(lf);
+    bool saved = false;
+    /* 1. Try atomic temp + rename inside /etc */
+    const char *etc_tmp = DLIIIV_RGB_CONF ".tmp";
+    int fd = open(etc_tmp, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd >= 0) {
+        if (write_all_fd(fd, buf, len) == 0) {
+            fchmod(fd, 0666);
+            close(fd);
+            if (rename(etc_tmp, DLIIIV_RGB_CONF) == 0) {
+                saved = true;
+            }
+        } else {
+            close(fd);
+        }
+        if (!saved) unlink(etc_tmp);
     }
-    return 0;
+
+    /* 2. Direct single write when file is 0666 (e.g. user ark cannot create in /etc) */
+    if (!saved) {
+        fd = open(DLIIIV_RGB_CONF, O_WRONLY | O_TRUNC);
+        if (fd >= 0) {
+            if (write_all_fd(fd, buf, len) == 0) saved = true;
+            close(fd);
+        }
+    }
+
+    /* 3. Sudo fallback if root permissions are required */
+    if (!saved) {
+        const char *tmp_save = "/tmp/dliiiv_rgb_save.tmp";
+        int tfd = open(tmp_save, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (tfd >= 0) {
+            if (write_all_fd(tfd, buf, len) == 0) {
+                close(tfd);
+                char scmd[256];
+                snprintf(scmd, sizeof(scmd),
+                         "sudo sh -c 'cat %s > %s && chmod 666 %s' >/dev/null 2>&1",
+                         tmp_save, DLIIIV_RGB_CONF, DLIIIV_RGB_CONF);
+                if (system(scmd) == 0) saved = true;
+            } else {
+                close(tfd);
+            }
+        }
+    }
+
+    /* Legacy one-line hint */
+    char lbuf[64];
+    int llen = snprintf(lbuf, sizeof(lbuf), "%s:%02X%02X%02X:%d\n",
+                        rgb_style_name(cfg->style), cfg->r1, cfg->g1, cfg->b1, cfg->brightness);
+    if (llen > 0) {
+        int lfd = open(DLIIIV_RGB_LEGACY, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+        if (lfd >= 0) {
+            if (write_all_fd(lfd, lbuf, (size_t)llen) < 0) {}
+            fchmod(lfd, 0666);
+            close(lfd);
+        }
+    }
+    return saved ? 0 : -1;
 #endif
 }
 
@@ -484,6 +564,35 @@ int rgb_hw_send_8leds(const uint8_t rgb[8][3]) {
     return 0;
 }
 
+int rgb_hw_preview_leds(const uint8_t rgb[8][3]) {
+    int fd = open(DLIIIV_RGB_LIVE_LOCK, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd >= 0) {
+        char ts[32];
+        int n = snprintf(ts, sizeof(ts), "%ld\n", (long)time(NULL));
+        if (n > 0) write_all_fd(fd, ts, (size_t)n);
+        fchmod(fd, 0666);
+        close(fd);
+    }
+    return rgb_hw_send_8leds(rgb);
+}
+
+void rgb_hw_release_preview(void) {
+    unlink(DLIIIV_RGB_LIVE_LOCK);
+}
+
+void rgb_publish_audio_energy(float energy) {
+    if (energy < 0.0f) energy = 0.0f;
+    if (energy > 1.0f) energy = 1.0f;
+    int fd = open(DLIIIV_RGB_ENERGY, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd >= 0) {
+        char buf[32];
+        int n = snprintf(buf, sizeof(buf), "%.3f\n", energy);
+        if (n > 0) write_all_fd(fd, buf, (size_t)n);
+        fchmod(fd, 0666);
+        close(fd);
+    }
+}
+
 void rgb_hw_apply_now(const RgbConfig *cfg) {
     uint8_t leds[8][3];
     rgb_compute_8leds(cfg, 0.0, 0.0f, leds);
@@ -492,27 +601,88 @@ void rgb_hw_apply_now(const RgbConfig *cfg) {
     rgb_hw_send_8leds(leds);
 }
 
-void rgb_notify_daemon_reload(const RgbConfig *cfg) {
-    FILE *pf = fopen(DLIIIV_RGB_PID, "r");
+static pid_t read_live_pid_file(const char *path, bool *out_alive) {
+    *out_alive = false;
+    FILE *pf = fopen(path, "r");
     pid_t pid = 0;
-    if (pf) {
-        if (fscanf(pf, "%d", &pid) != 1) pid = 0;
-        fclose(pf);
+    if (!pf) return 0;
+    if (fscanf(pf, "%d", &pid) != 1) pid = 0;
+    fclose(pf);
+    if (pid > 1) {
+        int kr = kill(pid, 0);
+        if (kr == 0 || errno == EPERM) {
+            *out_alive = true;
+            return pid;
+        }
     }
-    if (pid > 1 && kill(pid, 0) == 0) {
-        kill(pid, SIGHUP);
+    return 0;
+}
+
+bool rgb_hotkey_service_running(void) {
+    bool alive = false;
+    read_live_pid_file(DLIIIV_RGB_HOTKEY_PID, &alive);
+    return alive;
+}
+
+bool rgb_config_changed_since(long *io_mtime, long *io_nsec, long *io_size) {
+    struct stat st;
+    if (stat(DLIIIV_RGB_CONF, &st) != 0) return false;
+    long mt = (long)st.st_mtime;
+    long ns = (long)st.st_mtim.tv_nsec;
+    long sz = (long)st.st_size;
+    if (mt != *io_mtime || ns != *io_nsec || sz != *io_size) {
+        *io_mtime = mt;
+        *io_nsec = ns;
+        *io_size = sz;
+        return true;
+    }
+    return false;
+}
+
+void rgb_notify_daemon_reload(const RgbConfig *cfg) {
+    rgb_hw_release_preview();
+    if (cfg && (cfg->style == RGB_STYLE_SOLID || cfg->style == RGB_STYLE_OFF)) {
+        rgb_hw_apply_now(cfg);
+    }
+
+    bool alive = false;
+    pid_t pid = read_live_pid_file(DLIIIV_RGB_PID, &alive);
+    if (!alive) pid = read_live_pid_file(DLIIIV_RGB_PID_FALLBACK, &alive);
+
+    if (alive && pid > 1) {
+        if (kill(pid, SIGHUP) != 0 && errno == EPERM) {
+            /* Non-blocking SIGHUP via double-forked sudo fallback; daemon also polls config mtime every 100ms */
+            pid_t sc = fork();
+            if (sc == 0) {
+                if (fork() == 0) {
+                    int dn = open("/dev/null", O_RDWR);
+                    if (dn >= 0) { dup2(dn, 0); dup2(dn, 1); dup2(dn, 2); close(dn); }
+                    char pbuf[16];
+                    snprintf(pbuf, sizeof(pbuf), "%d", (int)pid);
+                    execlp("sudo", "sudo", "-n", "kill", "-HUP", pbuf, (char *)NULL);
+                    _exit(127);
+                }
+                _exit(0);
+            } else if (sc > 0) {
+                waitpid(sc, NULL, 0);
+            }
+        }
         return;
     }
-    if (cfg->style == RGB_STYLE_SOLID || cfg->style == RGB_STYLE_OFF) {
-        rgb_hw_apply_now(cfg);
-    } else {
-        /* Spawn background native daemon for animations */
-        pid_t child = fork();
-        if (child == 0) {
+
+    /* Always keep ONE persistent daemon alive via double-fork so no zombie is left */
+    pid_t child = fork();
+    if (child == 0) {
+        if (fork() == 0) {
             setsid();
+            int dn = open("/dev/null", O_RDWR);
+            if (dn >= 0) { dup2(dn, 0); dup2(dn, 1); dup2(dn, 2); close(dn); }
             execl("/opt/dliiiv/dliiiv-rgb", "dliiiv-rgb", "--daemon", (char *)NULL);
             _exit(127);
         }
+        _exit(0);
+    } else if (child > 0) {
+        waitpid(child, NULL, 0);
     }
 }
 
@@ -568,8 +738,16 @@ void rgb_toggle_power(void) {
 int rgb_hw_open(void) { return 0; }
 void rgb_hw_close(void) {}
 int rgb_hw_send_8leds(const uint8_t rgb[8][3]) { (void)rgb; return 0; }
+int rgb_hw_preview_leds(const uint8_t rgb[8][3]) { (void)rgb; return 0; }
+void rgb_hw_release_preview(void) {}
+void rgb_publish_audio_energy(float energy) { (void)energy; }
 void rgb_hw_apply_now(const RgbConfig *cfg) { (void)cfg; }
 void rgb_notify_daemon_reload(const RgbConfig *cfg) { (void)cfg; }
+bool rgb_hotkey_service_running(void) { return false; }
+bool rgb_config_changed_since(long *io_mtime, long *io_nsec, long *io_size) {
+    (void)io_mtime; (void)io_nsec; (void)io_size;
+    return false;
+}
 void rgb_cycle_next(void) {}
 void rgb_toggle_power(void) {}
 #endif
